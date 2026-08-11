@@ -5,21 +5,34 @@ from fastapi.responses import JSONResponse
 from src.configuration import Settings
 from src.endpoints.counting import router as counting_router
 from src.endpoints.health import router as health_router
+from src.endpoints.pricing import router as pricing_router
+from src.repositories.prices import InMemoryPriceRepository, PriceRepository
+from src.services.clock import Clock, SystemClock
 from src.services.counting import (
     CounterRegistry,
     TokenizerUnavailable,
     UnsupportedModel,
     build_registry,
 )
+from src.services.pricing import (
+    CachedRateUnavailable,
+    PriceNotYetEffective,
+    UnknownModelPrice,
+)
 
 
 class Application(FastAPI):
     settings: Settings
     counters: CounterRegistry
+    prices: PriceRepository
+    clock: Clock
 
 
 def create_app(
-    settings: Settings | None = None, counters: CounterRegistry | None = None
+    settings: Settings | None = None,
+    counters: CounterRegistry | None = None,
+    prices: PriceRepository | None = None,
+    clock: Clock | None = None,
 ) -> Application:
     _settings = settings or Settings()
 
@@ -29,6 +42,8 @@ def create_app(
     _app.counters = counters or build_registry(
         _settings.TOKENIZER_DIR, _settings.TIKTOKEN_CACHE_DIR
     )
+    _app.prices = prices or InMemoryPriceRepository.from_directory(_settings.PRICE_DIR)
+    _app.clock = clock or SystemClock()
 
     _app.add_middleware(
         CORSMiddleware,
@@ -46,6 +61,27 @@ def create_app(
             content={"error": str(exc), "model": exc.model},
         )
 
+    @_app.exception_handler(UnknownModelPrice)
+    async def _unknown_price(_: Request, exc: UnknownModelPrice) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"error": str(exc), "model": exc.model},
+        )
+
+    @_app.exception_handler(PriceNotYetEffective)
+    async def _not_yet_effective(_: Request, exc: PriceNotYetEffective) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"error": str(exc), "model": exc.model},
+        )
+
+    @_app.exception_handler(CachedRateUnavailable)
+    async def _no_cached_rate(_: Request, exc: CachedRateUnavailable) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"error": str(exc), "model": exc.model},
+        )
+
     # 503 not 4xx: we support the model, this deployment is missing a file.
     @_app.exception_handler(TokenizerUnavailable)
     async def _tokenizer_unavailable(
@@ -55,5 +91,6 @@ def create_app(
 
     _app.include_router(health_router)
     _app.include_router(counting_router)
+    _app.include_router(pricing_router)
 
     return _app

@@ -25,6 +25,9 @@ class Settings(BaseSettings):
         Path(__file__).resolve().parent.parent / ".tokenizers" / "tiktoken"
     )
 
+    # Published price sheets, versioned by effective_from.
+    PRICE_DIR: Path = Path(__file__).resolve().parent.parent / "data" / "prices"
+
     # Local Ollama, used to check counts against a real model's own numbers.
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2:3b"
