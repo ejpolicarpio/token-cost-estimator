@@ -1,0 +1,30 @@
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class EnvironmentEnum(StrEnum):
+    LOCAL = "local"
+    DEVELOPMENT = "development"
+    PRODUCTION = "production"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    ROOT_DIR: Path = Path(__file__).resolve().parent.parent
+    ENVIRONMENT: EnvironmentEnum = EnvironmentEnum.PRODUCTION
+    HOST: str = "0.0.0.0"
+    PORT: int = 8080
+    DEBUG: bool = False
+
+    # Vocabularies are downloaded by `just fetch-tokenizers`, not vendored.
+    TOKENIZER_DIR: Path = Path(__file__).resolve().parent.parent / ".tokenizers"
+    TIKTOKEN_CACHE_DIR: Path = (
+        Path(__file__).resolve().parent.parent / ".tokenizers" / "tiktoken"
+    )
+
+    # Local Ollama, used to check counts against a real model's own numbers.
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "llama3.2:3b"
