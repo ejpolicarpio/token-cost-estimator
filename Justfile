@@ -34,6 +34,25 @@ fetch-tokenizers:
 dev:
   uv run python -m src.runserver
 
+# Start Postgres and wait for it to actually accept connections.
+db-up:
+  docker compose up -d --wait postgres
+
+db-down:
+  docker compose down
+
+# Apply migrations to the database in Settings.
+migrate:
+  uv run alembic upgrade head
+
+# Generate a migration from the models. Always read what it produced before
+# committing it: autogenerate misses column type changes and renames.
+migration name:
+  uv run alembic revision --autogenerate -m "{{name}}"
+
+db-shell:
+  docker compose exec postgres psql -U postgres
+
 check-codestyle:
   uv run ruff check src tests
   uv run ruff format --check src tests
@@ -47,7 +66,7 @@ codestyle:
 test:
   uv run pytest tests -m "not integration"
 
-# Everything that touches something real. Needs Ollama running.
+# Everything that touches something real. Needs Ollama and Postgres running.
 test-integration:
   uv run pytest tests -m integration -v
 

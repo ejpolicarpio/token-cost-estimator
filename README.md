@@ -14,7 +14,7 @@ Every design decision here follows from that asymmetry.
 
 ## Status
 
-**Phases 1–3 (counting, pricing, estimation) are done.** Local counts match `llama3.2:3b`'s own
+**Phases 1–4 (counting, pricing, estimation, recording) are done.** Local counts match `llama3.2:3b`'s own
 `prompt_eval_count` exactly — 13/13 cases, zero error, including multi-turn, system
 messages, CJK, emoji and code. Prices come from published sheets, versioned by
 `effective_from`, in `Decimal` throughout.
@@ -23,6 +23,8 @@ messages, CJK, emoji and code. Prices come from published sheets, versioned by
 
 ```bash
 just install          # deps + downloads tokenizer vocabularies
+just db-up            # Postgres on :5433 (phases 1-3 need no database)
+just migrate
 just dev
 
 # count a prompt
@@ -36,6 +38,10 @@ curl -X POST localhost:8080/price -H 'content-type: application/json' \
 # estimate a request that has not run yet
 curl -X POST localhost:8080/estimate -H 'content-type: application/json' \
   -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Explain what a hash map is."}],"max_tokens":512}'
+
+# record what one actually cost (idempotent by request_id)
+curl -X POST localhost:8080/usage -H 'content-type: application/json' \
+  -d '{"request_id":"req_1","endpoint":"/v1/summarise","caller":"acme-corp","model":"gpt-4o","usage":{"prompt_tokens":1200,"completion_tokens":450}}'
 ```
 
 ```json
@@ -215,6 +221,64 @@ means the cap is mis-set.
 Verified against the live model: the prompt half matches `prompt_eval_count` exactly, and
 the ceiling holds across every generation tested.
 
+## What phase 4 found
+
+Recording looks like the easy phase — the provider already tells you the token counts.
+Two things make it not.
+
+### Cost is stored, not recomputed
+
+The obvious design stores tokens and derives cost on read. It is wrong: a price change
+would silently rewrite every historical report. Last month's invoice must not move
+because a new sheet was published today.
+
+So the cost is computed once, at record time, and written to the row — **along with the
+rates that produced it**:
+
+```
+request_id   | caller    | prompt | completion | input_rate | output_rate | total_cost
+req_live_001 | acme-corp | 1200   | 450        | 2.500000   | 10.000000   | 0.007500000000
+```
+
+Storing the rates is what makes a row auditable *on its own*. You can verify the
+arithmetic without the price sheet, and if a sheet is ever edited after the fact, the
+discrepancy is detectable rather than invisible. It is the same reason an invoice line
+shows the unit price rather than referring you to a catalogue.
+
+Prices are looked up against **`occurred_at`, not now**, so replaying a backlog prices
+each request at the rate that applied when it ran.
+
+### Recording is the one place double-counting is silent
+
+A failed write gets retried. A retried record with no idempotency key is counted twice,
+and nothing looks wrong — the number just grows. So `request_id` is unique, and the
+insert is:
+
+```sql
+INSERT ... ON CONFLICT (request_id) DO NOTHING RETURNING *
+```
+
+Not `SELECT`-then-`INSERT`: two concurrent retries would both see nothing, both insert,
+and the loser would get a 500 from the unique index. With `ON CONFLICT` the loser reads
+back what the winner wrote. A replay returns **200 instead of 201**, so a client can
+tell the difference, and the **stored row wins** — a retry carrying different numbers
+does not rewrite history.
+
+### Attribution is the part you cannot add later
+
+`endpoint`, `caller`, `model` and `provider` are first-class columns. You can add a
+column to a table whenever you like; what you cannot do is backfill *who made* a request
+that was recorded without saying. That's why they are required rather than optional.
+
+Failed requests are recorded too — an outage is exactly when you want to know who was
+calling, and a failed call can still have burned prompt tokens.
+
+### `NUMERIC`, not float
+
+`numeric(20,12)` for money and `numeric(12,6)` for rates. Twelve decimal places because
+26 tokens of `gpt-4o` is `$0.000065`, and an integration test asserts that value
+round-trips through Postgres unchanged. A float column would not give it back.
+
 ## Known limitations
 
 | Limitation | Why | Upgrade path |
@@ -228,6 +292,8 @@ the ceiling holds across every generation tested.
 | `llama3.2:3b` is priced at $0.00 | It runs on hardware you already own, so the marginal per-token cost really is zero. It had no published hosted price at retrieval — Together and Groq have both dropped it from their serverless catalogs. | If you later run it hosted, add a sheet for that provider; `effective_from` handles the transition. |
 | No forecast until phase 4 | Completion length is not predictable from anything available before the request runs, and there is no recorded history yet. `expected_total` is `null`. | Phase 4 records actuals; a `HistoricalForecaster` can then fill the `CompletionForecaster` Protocol with real percentiles. |
 | An uncapped request has no ceiling | The provider's own default cap is not published per model. | Set `max_tokens`, or add a per-model default-output catalogue if one becomes available. |
+| Recording is a separate call, not a proxy | This records usage reported to it; it does not sit in the request path and observe. A caller who never posts to `/usage` is invisible. | Phase 5 needs enforcement in-path anyway — a middleware or client wrapper that records automatically. |
+| No aggregation yet | `/usage/{request_id}` reads one row. "What did this caller spend last month" is phase 7. | The indexes for it are already in place. |
 | Only USD | Every sheet carries a `currency` field, but nothing converts between currencies. | Conversion needs dated FX rates, which is the same versioning problem again. |
 
 Llama vocabularies come from the ungated `unsloth/Llama-3.2-3B-Instruct` mirror —
@@ -241,8 +307,12 @@ otherwise need a Hugging Face account.
 | `just install` | Sync dependencies, then fetch tokenizer vocabularies |
 | `just fetch-tokenizers` | Download vocabularies (idempotent) |
 | `just dev` | Run the API on `$PORT` (default 8080) |
+| `just db-up` | Start Postgres on `:5433` and wait until it accepts connections |
+| `just migrate` | Apply migrations |
+| `just migration "name"` | Autogenerate a migration from the models |
+| `just db-shell` | `psql` into the container |
 | `just test` | Fast suite — no network, no database, no Ollama |
-| `just test-integration` | Live checks against a running Ollama |
+| `just test-integration` | Live checks against Ollama **and** Postgres |
 | `just validate` | Print local vs actual counts and the error |
 | `just codestyle` | Auto-fix with ruff |
 | `just check-codestyle` | ruff lint + format check + `ty` type check |
@@ -255,7 +325,7 @@ otherwise need a Hugging Face account.
 | 1 | Counting | ✅ | Tokenizer per model family; validated against real counts |
 | 2 | Pricing | ✅ | Versioned price sheets, `Decimal` money, explicit rounding |
 | 3 | Estimation | ✅ | Exact prompt cost + bounded/forecast completion cost |
-| 4 | Recording | ⬜ | Actual cost per request, attributed by endpoint and caller |
+| 4 | Recording | ✅ | Actual cost per request, attributed by endpoint and caller |
 | 5 | Budgets | ⬜ | Thresholds per period, soft vs hard limits |
 | 6 | Alerts | ⬜ | Idempotent notification when a threshold is crossed |
 | 7 | Reporting | ⬜ | Spend by endpoint, model, caller, over time |

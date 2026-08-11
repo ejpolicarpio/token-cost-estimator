@@ -1,0 +1,31 @@
+x-app-environment: &app-environment
+  POSTGRESQL_HOST: postgres
+  POSTGRESQL_PORT: 5432
+  POSTGRESQL_USERNAME: postgres
+  POSTGRESQL_PASSWORD: postgres
+  POSTGRESQL_DB: postgres
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    ports:
+      # 5433 on the host, not 5432: the first project in this series already
+      # holds 5432, and two learning projects should be runnable at once.
+      - "${POSTGRESQL_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # `just db-up` waits on this rather than sleeping a guessed number of
+      # seconds.
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres_data:

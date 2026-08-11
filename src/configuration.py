@@ -31,3 +31,20 @@ class Settings(BaseSettings):
     # Local Ollama, used to check counts against a real model's own numbers.
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2:3b"
+
+    POSTGRESQL_HOST: str = "localhost"
+    # 5433, so this can run alongside the first project in the series, which
+    # already binds 5432.
+    POSTGRESQL_PORT: int = 5433
+    POSTGRESQL_USERNAME: str = "postgres"
+    POSTGRESQL_PASSWORD: str = "postgres"
+    POSTGRESQL_DB: str = "postgres"
+    POSTGRESQL_SCHEMA: str = "public"
+    POSTGRESQL_ECHO: bool = False
+
+    @property
+    def POSTGRESQL_URI(self) -> str:
+        return (
+            f"postgresql+asyncpg://{self.POSTGRESQL_USERNAME}:{self.POSTGRESQL_PASSWORD}"
+            f"@{self.POSTGRESQL_HOST}:{self.POSTGRESQL_PORT}/{self.POSTGRESQL_DB}"
+        )

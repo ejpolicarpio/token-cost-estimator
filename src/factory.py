@@ -1,13 +1,20 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.configuration import Settings
+from src.databases.session import create_database_engine, create_session_factory
 from src.endpoints.counting import router as counting_router
 from src.endpoints.estimation import router as estimation_router
 from src.endpoints.health import router as health_router
 from src.endpoints.pricing import router as pricing_router
+from src.endpoints.recording import router as recording_router
 from src.repositories.prices import InMemoryPriceRepository, PriceRepository
+from src.repositories.usage import PostgresUsageRepository, UsageRepository
 from src.services.clock import Clock, SystemClock
 from src.services.counting import (
     CounterRegistry,
@@ -29,6 +36,8 @@ class Application(FastAPI):
     prices: PriceRepository
     clock: Clock
     forecaster: CompletionForecaster
+    usage: UsageRepository
+    engine: AsyncEngine | None
 
 
 def create_app(
@@ -37,10 +46,18 @@ def create_app(
     prices: PriceRepository | None = None,
     clock: Clock | None = None,
     forecaster: CompletionForecaster | None = None,
+    usage: UsageRepository | None = None,
 ) -> Application:
     _settings = settings or Settings()
 
-    _app = Application(debug=_settings.DEBUG)
+    @asynccontextmanager
+    async def lifespan(app: Application) -> AsyncIterator[None]:
+        yield
+
+        if app.engine is not None:
+            await app.engine.dispose()
+
+    _app = Application(debug=_settings.DEBUG, lifespan=lifespan)
     _app.settings = _settings
 
     _app.counters = counters or build_registry(
@@ -49,6 +66,17 @@ def create_app(
     _app.prices = prices or InMemoryPriceRepository.from_directory(_settings.PRICE_DIR)
     _app.clock = clock or SystemClock()
     _app.forecaster = forecaster or NoForecaster()
+
+    # create_async_engine does not connect, it only builds a pool, so an app
+    # whose usage repository is injected never touches Postgres at all -- which
+    # is what lets the fast suite run without a database.
+    _app.engine = None
+
+    if usage is not None:
+        _app.usage = usage
+    else:
+        _app.engine = create_database_engine(_settings)
+        _app.usage = PostgresUsageRepository(create_session_factory(_app.engine))
 
     _app.add_middleware(
         CORSMiddleware,
@@ -98,5 +126,6 @@ def create_app(
     _app.include_router(counting_router)
     _app.include_router(pricing_router)
     _app.include_router(estimation_router)
+    _app.include_router(recording_router)
 
     return _app
