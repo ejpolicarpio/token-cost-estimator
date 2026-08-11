@@ -43,9 +43,12 @@ class TokenUsage(BaseModel):
     """Tokens to be charged for. Cached prompt tokens are a subset of
     prompt_tokens, not an addition to them."""
 
-    prompt_tokens: int = Field(ge=0)
-    completion_tokens: int = Field(ge=0)
-    cached_prompt_tokens: int = Field(default=0, ge=0)
+    # Examples matter here beyond documentation: without them Swagger's "Try
+    # it out" pre-fills zeros, and a zero-token request costs nothing on every
+    # model, which reads as though pricing is broken.
+    prompt_tokens: int = Field(ge=0, examples=[50000])
+    completion_tokens: int = Field(ge=0, examples=[50000])
+    cached_prompt_tokens: int = Field(default=0, ge=0, examples=[0])
 
     @model_validator(mode="after")
     def _cached_is_a_subset(self) -> TokenUsage:
@@ -65,10 +68,12 @@ class TokenUsage(BaseModel):
 class Cost(BaseModel):
     """Money, at full precision. Rounding happens at display, never here."""
 
-    currency: str
-    input_cost: Decimal
-    cached_input_cost: Decimal
-    output_cost: Decimal
+    # Decimal has no natural JSON example, so without these the generated docs
+    # show randomly generated 100-digit numbers.
+    currency: str = Field(examples=["USD"])
+    input_cost: Decimal = Field(examples=["0.125"])
+    cached_input_cost: Decimal = Field(examples=["0.00"])
+    output_cost: Decimal = Field(examples=["0.50"])
 
     @computed_field
     @property
@@ -86,14 +91,14 @@ class PriceRequest(BaseModel):
 
 
 class PriceResponse(BaseModel):
-    model: str
-    provider: str
+    model: str = Field(examples=["gpt-4o"])
+    provider: str = Field(examples=["openai"])
     as_of: date
     effective_from: date
-    source: str
+    source: str = Field(examples=["https://developers.openai.com/api/docs/pricing"])
     usage: TokenUsage
     cost: Cost
-    total_display: Decimal
+    total_display: Decimal = Field(examples=["0.63"])
 
 
 class PriceEntry(BaseModel):

@@ -97,6 +97,45 @@ class TestPriceEndpoint:
         assert body["cost"]["total"] == "0.000065"
         assert body["total_display"] == "0.00"
 
+    def test_a_paid_model_with_real_usage_is_not_free(self, client):
+        """Zero usage costs zero on every model. That is correct, but it makes
+        an all-zero request look like pricing is broken, so pin a real one."""
+        response = client.post(
+            "/price",
+            json={
+                "model": "gpt-4o",
+                "usage": {"prompt_tokens": 50_000, "completion_tokens": 50_000},
+            },
+        )
+
+        body = response.json()
+        # Compared as Decimal, not string: the serialised scale follows the
+        # operands ("0.50", not "0.500") and is cosmetic.
+        assert Decimal(body["cost"]["input_cost"]) == Decimal("0.125")
+        assert Decimal(body["cost"]["output_cost"]) == Decimal("0.50")
+        assert Decimal(body["cost"]["total"]) == Decimal("0.625")
+        # total_display is quantized, so its scale is fixed.
+        assert body["total_display"] == "0.63"
+
+    def test_zero_usage_costs_zero_on_a_paid_model(self, client):
+        body = client.post(
+            "/price",
+            json={
+                "model": "gpt-4o",
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+            },
+        ).json()
+
+        assert Decimal(body["cost"]["total"]) == Decimal("0")
+
+    def test_documented_examples_are_not_zero(self, client):
+        """Swagger pre-fills from these; zeros there make the API look broken."""
+        schema = client.get("/openapi.json").json()
+        usage = schema["components"]["schemas"]["TokenUsage"]["properties"]
+
+        assert usage["prompt_tokens"]["examples"] == [50000]
+        assert usage["completion_tokens"]["examples"] == [50000]
+
     def test_local_model_is_free(self, client):
         response = client.post(
             "/price",
