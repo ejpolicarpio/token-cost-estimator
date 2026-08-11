@@ -14,7 +14,7 @@ Every design decision here follows from that asymmetry.
 
 ## Status
 
-**Phases 1 (counting) and 2 (pricing) are done.** Local counts match `llama3.2:3b`'s own
+**Phases 1–3 (counting, pricing, estimation) are done.** Local counts match `llama3.2:3b`'s own
 `prompt_eval_count` exactly — 13/13 cases, zero error, including multi-turn, system
 messages, CJK, emoji and code. Prices come from published sheets, versioned by
 `effective_from`, in `Decimal` throughout.
@@ -32,12 +32,20 @@ curl -X POST localhost:8080/count -H 'content-type: application/json' \
 # price a known usage
 curl -X POST localhost:8080/price -H 'content-type: application/json' \
   -d '{"model":"gpt-4o","usage":{"prompt_tokens":26,"completion_tokens":0}}'
+
+# estimate a request that has not run yet
+curl -X POST localhost:8080/estimate -H 'content-type: application/json' \
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Explain what a hash map is."}],"max_tokens":512}'
 ```
 
 ```json
-{"model":"llama3.2:3b","count":{"content_tokens":1,"overhead_tokens":25,"total":26}}
+{"count":{"content_tokens":1,"overhead_tokens":25,"total":26}}
 {"cost":{"input_cost":"0.000065","total":"0.000065"},"total_display":"0.00"}
+{"floor_total":"0.000035","expected_total":null,"max_total":"0.005155"}
 ```
+
+The last one is the whole project in three numbers: **$0.000035 guaranteed**, **at most
+$0.005155**, and *expected* deliberately `null` — see [phase 3](#what-phase-3-found).
 
 ## What phase 1 found
 
@@ -152,6 +160,61 @@ Prices are stored in JSON as **strings**, because `json.load` parses `2.50` into
 and `Decimal(0.1)` is `0.1000000000000000055511151231257827`. A float reaching a price
 field raises rather than being silently absorbed.
 
+## What phase 3 found
+
+The project's premise is that completion length is unknowable in advance. Phase 3
+measured it rather than assuming it.
+
+**One prompt, one model, five runs, nothing changed:**
+
+| Run | 1 | 2 | 3 | 4 | 5 |
+| --- | --- | --- | --- | --- | --- |
+| Completion tokens | 432 | 454 | 502 | 319 | 512 |
+
+**Across prompts of near-identical length** (seed fixed, so this is not sampling noise):
+
+| Prompt | Prompt tokens | Completion | Ratio |
+| --- | --- | --- | --- |
+| `Name three colours.` | 29 | 7 | 0.24 |
+| `What is 2+2?` | 32 | 9 | 0.28 |
+| `Write a haiku about the sea.` | 33 | 18 | 0.55 |
+| `List the steps to make tea.` | 32 | 390 | 12.19 |
+| `Explain what a hash map is.` | 33 | 452 | 13.70 |
+
+A one-token difference in prompt length separates a 7-token answer from a 452-token one.
+The ratio spans **57×** over a prompt-length range of 29–37 tokens.
+
+So prompt length predicts completion length essentially not at all, and any
+ratio-based forecast would be confidently wrong. `NoForecaster` is the default: it
+returns nothing until there is real history to learn from. An integration test asserts
+this variance still exists — if it ever collapses, the decision deserves revisiting.
+
+### What an estimate therefore reports
+
+Three numbers, never collapsed into one:
+
+| | Meaning | Knowable? |
+| --- | --- | --- |
+| `floor_total` | Prompt cost. Charged even if the model returns nothing. | **Exact** |
+| `expected_total` | Forecast. `null` when there is no basis for one. | Guess |
+| `max_total` | Ceiling from `max_tokens`. `null` when uncapped. | **Guaranteed** |
+
+Two deliberate `null`s:
+
+- **No forecast returns `null`, not `0`.** Zero would claim the model returns nothing.
+  `null` says we do not know, which is true.
+- **No `max_tokens` means no ceiling.** Without a cap the provider applies its own
+  default, which we do not know — so nothing can honestly be called an upper bound.
+  *A cost ceiling exists only if you ask for one.*
+
+Every forecast carries a `basis` (`none`, `caller_hint`, `history`) for the same reason
+prices carry a source URL: an untraceable number is an untrustworthy one. A forecast
+above the ceiling is reported as-is rather than clamped, since that disagreement usually
+means the cap is mis-set.
+
+Verified against the live model: the prompt half matches `prompt_eval_count` exactly, and
+the ceiling holds across every generation tested.
+
 ## Known limitations
 
 | Limitation | Why | Upgrade path |
@@ -163,6 +226,8 @@ field raises rather than being silently absorbed.
 | Vocabularies are downloaded, not vendored | The Llama file alone is 17 MB. | Already handled: `just install` fetches them, and every count afterwards is offline. |
 | Price history starts on the date it was recorded | Only *today's* published prices are observable. What `gpt-4o` cost in March 2026 was never recorded and cannot be reconstructed from the vendor's current page. | The mechanism guarantees stable recomputation **going forward**: every price change adds a row and history accumulates. Asking about a date before the earliest row raises rather than guessing. |
 | `llama3.2:3b` is priced at $0.00 | It runs on hardware you already own, so the marginal per-token cost really is zero. It had no published hosted price at retrieval — Together and Groq have both dropped it from their serverless catalogs. | If you later run it hosted, add a sheet for that provider; `effective_from` handles the transition. |
+| No forecast until phase 4 | Completion length is not predictable from anything available before the request runs, and there is no recorded history yet. `expected_total` is `null`. | Phase 4 records actuals; a `HistoricalForecaster` can then fill the `CompletionForecaster` Protocol with real percentiles. |
+| An uncapped request has no ceiling | The provider's own default cap is not published per model. | Set `max_tokens`, or add a per-model default-output catalogue if one becomes available. |
 | Only USD | Every sheet carries a `currency` field, but nothing converts between currencies. | Conversion needs dated FX rates, which is the same versioning problem again. |
 
 Llama vocabularies come from the ungated `unsloth/Llama-3.2-3B-Instruct` mirror —
@@ -189,7 +254,7 @@ otherwise need a Hugging Face account.
 | --- | --- | --- | --- |
 | 1 | Counting | ✅ | Tokenizer per model family; validated against real counts |
 | 2 | Pricing | ✅ | Versioned price sheets, `Decimal` money, explicit rounding |
-| 3 | Estimation | ⬜ | Exact prompt cost + bounded/forecast completion cost |
+| 3 | Estimation | ✅ | Exact prompt cost + bounded/forecast completion cost |
 | 4 | Recording | ⬜ | Actual cost per request, attributed by endpoint and caller |
 | 5 | Budgets | ⬜ | Thresholds per period, soft vs hard limits |
 | 6 | Alerts | ⬜ | Idempotent notification when a threshold is crossed |

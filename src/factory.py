@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 
 from src.configuration import Settings
 from src.endpoints.counting import router as counting_router
+from src.endpoints.estimation import router as estimation_router
 from src.endpoints.health import router as health_router
 from src.endpoints.pricing import router as pricing_router
 from src.repositories.prices import InMemoryPriceRepository, PriceRepository
@@ -14,6 +15,7 @@ from src.services.counting import (
     UnsupportedModel,
     build_registry,
 )
+from src.services.forecasting import CompletionForecaster, NoForecaster
 from src.services.pricing import (
     CachedRateUnavailable,
     PriceNotYetEffective,
@@ -26,6 +28,7 @@ class Application(FastAPI):
     counters: CounterRegistry
     prices: PriceRepository
     clock: Clock
+    forecaster: CompletionForecaster
 
 
 def create_app(
@@ -33,6 +36,7 @@ def create_app(
     counters: CounterRegistry | None = None,
     prices: PriceRepository | None = None,
     clock: Clock | None = None,
+    forecaster: CompletionForecaster | None = None,
 ) -> Application:
     _settings = settings or Settings()
 
@@ -44,6 +48,7 @@ def create_app(
     )
     _app.prices = prices or InMemoryPriceRepository.from_directory(_settings.PRICE_DIR)
     _app.clock = clock or SystemClock()
+    _app.forecaster = forecaster or NoForecaster()
 
     _app.add_middleware(
         CORSMiddleware,
@@ -92,5 +97,6 @@ def create_app(
     _app.include_router(health_router)
     _app.include_router(counting_router)
     _app.include_router(pricing_router)
+    _app.include_router(estimation_router)
 
     return _app

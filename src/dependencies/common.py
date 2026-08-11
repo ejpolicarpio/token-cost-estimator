@@ -5,6 +5,8 @@ from fastapi import Depends, Request
 from src.repositories.prices import PriceRepository
 from src.services.clock import Clock
 from src.services.counting import CounterRegistry
+from src.services.estimation import EstimationService
+from src.services.forecasting import CompletionForecaster
 
 
 def get_counter_registry(request: Request) -> CounterRegistry:
@@ -22,6 +24,23 @@ def get_clock(request: Request) -> Clock:
     return request.app.clock
 
 
+def get_forecaster(request: Request) -> CompletionForecaster:
+    return request.app.forecaster
+
+
+def get_estimation_service(request: Request) -> EstimationService:
+    """Built per request, but out of objects the app already owns, so this
+    costs nothing beyond binding four references together."""
+    return EstimationService(
+        counters=request.app.counters,
+        prices=request.app.prices,
+        forecaster=request.app.forecaster,
+        clock=request.app.clock,
+    )
+
+
 CounterRegistryDep = Annotated[CounterRegistry, Depends(get_counter_registry)]
 PriceRepositoryDep = Annotated[PriceRepository, Depends(get_price_repository)]
 ClockDep = Annotated[Clock, Depends(get_clock)]
+ForecasterDep = Annotated[CompletionForecaster, Depends(get_forecaster)]
+EstimationServiceDep = Annotated[EstimationService, Depends(get_estimation_service)]
