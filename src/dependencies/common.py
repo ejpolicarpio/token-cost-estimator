@@ -2,8 +2,10 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from src.repositories.budgets import BudgetRepository
 from src.repositories.prices import PriceRepository
 from src.repositories.usage import UsageRepository
+from src.services.budgets import BudgetService
 from src.services.clock import Clock
 from src.services.counting import CounterRegistry
 from src.services.estimation import EstimationService
@@ -34,6 +36,19 @@ def get_usage_repository(request: Request) -> UsageRepository:
     return request.app.usage
 
 
+def get_budget_repository(request: Request) -> BudgetRepository:
+    return request.app.budgets
+
+
+def get_budget_service(request: Request) -> BudgetService:
+    return BudgetService(
+        budgets=request.app.budgets,
+        usage=request.app.usage,
+        estimator=get_estimation_service(request),
+        clock=request.app.clock,
+    )
+
+
 def get_recording_service(request: Request) -> RecordingService:
     return RecordingService(prices=request.app.prices, usage=request.app.usage)
 
@@ -56,3 +71,5 @@ ForecasterDep = Annotated[CompletionForecaster, Depends(get_forecaster)]
 EstimationServiceDep = Annotated[EstimationService, Depends(get_estimation_service)]
 UsageRepositoryDep = Annotated[UsageRepository, Depends(get_usage_repository)]
 RecordingServiceDep = Annotated[RecordingService, Depends(get_recording_service)]
+BudgetRepositoryDep = Annotated[BudgetRepository, Depends(get_budget_repository)]
+BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]

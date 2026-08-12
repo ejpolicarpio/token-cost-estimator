@@ -14,7 +14,7 @@ Every design decision here follows from that asymmetry.
 
 ## Status
 
-**Phases 1–4 (counting, pricing, estimation, recording) are done.** Local counts match `llama3.2:3b`'s own
+**Phases 1–5 (counting, pricing, estimation, recording, budgets) are done.** Local counts match `llama3.2:3b`'s own
 `prompt_eval_count` exactly — 13/13 cases, zero error, including multi-turn, system
 messages, CJK, emoji and code. Prices come from published sheets, versioned by
 `effective_from`, in `Decimal` throughout.
@@ -42,6 +42,12 @@ curl -X POST localhost:8080/estimate -H 'content-type: application/json' \
 # record what one actually cost (idempotent by request_id)
 curl -X POST localhost:8080/usage -H 'content-type: application/json' \
   -d '{"request_id":"req_1","endpoint":"/v1/summarise","caller":"acme-corp","model":"gpt-4o","usage":{"prompt_tokens":1200,"completion_tokens":450}}'
+
+# set a budget, then ask whether a request would breach it
+curl -X POST localhost:8080/budgets -H 'content-type: application/json' \
+  -d '{"name":"acme monthly","scope":{"type":"caller","value":"acme-corp"},"period":"monthly","limit_amount":"100","enforcement":"hard"}'
+curl -X POST localhost:8080/budgets/check -H 'content-type: application/json' \
+  -d '{"caller":"acme-corp","endpoint":"/v1/summarise","model":"gpt-4o","messages":[{"role":"user","content":"Hello"}],"max_tokens":512}'
 ```
 
 ```json
@@ -279,6 +285,69 @@ calling, and a failed call can still have burned prompt tokens.
 26 tokens of `gpt-4o` is `$0.000065`, and an integration test asserts that value
 round-trips through Postgres unchanged. A float column would not give it back.
 
+## What phase 5 found
+
+### A hard limit needs a ceiling, and phase 3 already told us when there isn't one
+
+A budget check asks "would this request breach the limit?" — which requires a number for
+what the request *will* cost. Phase 3 produces three, and the choice matters:
+
+| Check against | Result |
+| --- | --- |
+| `floor_total` | Under-protects — approves requests that then blow the budget |
+| `expected_total` | A forecast, and there isn't one |
+| `max_total` | The only number that can actually guarantee anything |
+
+So hard limits check the **ceiling**. And since `max_total` is `null` when the caller set
+no `max_tokens`, a hard limit on an uncapped request has nothing to check against. Rather
+than guess, it returns a fourth outcome:
+
+```
+outcome=indeterminate  allowed=False
+reason: request has no ceiling, so a hard limit cannot be guaranteed; set max_tokens
+```
+
+That is phase 3's `null` becoming operational. *You cannot enforce a hard spending limit
+on a request with no token cap* — not a limitation of this implementation, but a fact
+about LLM requests, and now one the system states out loud.
+
+Soft limits are advisory, so an uncapped request is judged on spend so far.
+
+### Four outcomes, and the most restrictive wins
+
+```
+ALLOW  →  WARN  →  INDETERMINATE  →  DENY
+```
+
+Several budgets can cover one request — a per-caller limit and a global one. They are not
+votes: **budgets constrain**, so the worst verdict is the answer.
+
+`INDETERMINATE` sits above `WARN` because "we cannot tell" is more serious than "you are
+near the limit", and below `DENY` because a definite breach beats an unknown one.
+
+### The `NULL != NULL` trap
+
+`scope_value` is `NULL` for the common case — one $100 limit *per caller* rather than
+$100 shared. The obvious unique constraint on `(scope_type, scope_value, period)` does
+**not** work, because Postgres treats `NULL`s as distinct:
+
+```sql
+-- both of these insert successfully under a default UNIQUE constraint
+('caller', NULL, 'monthly', hard, 100)
+('caller', NULL, 'monthly', soft, 200)
+```
+
+Every request would then be judged twice by two limits that disagree. The fix is
+`UNIQUE NULLS NOT DISTINCT` (Postgres 15+), and an integration test asserts the second
+insert raises.
+
+### Periods are UTC and half-open
+
+`[start, end)`, so an instant belongs to exactly one window — a request at midnight counts
+once, in the new day, rather than in both or neither. Anchored to UTC because a period
+that shifted with the caller's timezone would put the same spend in different months
+depending on who asked.
+
 ## Known limitations
 
 | Limitation | Why | Upgrade path |
@@ -292,6 +361,8 @@ round-trips through Postgres unchanged. A float column would not give it back.
 | `llama3.2:3b` is priced at $0.00 | It runs on hardware you already own, so the marginal per-token cost really is zero. It had no published hosted price at retrieval — Together and Groq have both dropped it from their serverless catalogs. | If you later run it hosted, add a sheet for that provider; `effective_from` handles the transition. |
 | No forecast until phase 4 | Completion length is not predictable from anything available before the request runs, and there is no recorded history yet. `expected_total` is `null`. | Phase 4 records actuals; a `HistoricalForecaster` can then fill the `CompletionForecaster` Protocol with real percentiles. |
 | An uncapped request has no ceiling | The provider's own default cap is not published per model. | Set `max_tokens`, or add a per-model default-output catalogue if one becomes available. |
+| Budgets advise, they do not block | `/budgets/check` answers before a call, but this service is not in the request path, so the caller decides what to do with a `deny`. | In-path enforcement needs middleware or a client wrapper — a change in what this service *is*, so it is deliberately its own decision. |
+| A check is a snapshot, not a reservation | Two concurrent requests can both be told `allow` and together breach the limit. | Reserve the ceiling on check and release it on record, which turns a read into a write and needs its own locking design. |
 | Recording is a separate call, not a proxy | This records usage reported to it; it does not sit in the request path and observe. A caller who never posts to `/usage` is invisible. | Phase 5 needs enforcement in-path anyway — a middleware or client wrapper that records automatically. |
 | No aggregation yet | `/usage/{request_id}` reads one row. "What did this caller spend last month" is phase 7. | The indexes for it are already in place. |
 | Only USD | Every sheet carries a `currency` field, but nothing converts between currencies. | Conversion needs dated FX rates, which is the same versioning problem again. |
@@ -326,6 +397,6 @@ otherwise need a Hugging Face account.
 | 2 | Pricing | ✅ | Versioned price sheets, `Decimal` money, explicit rounding |
 | 3 | Estimation | ✅ | Exact prompt cost + bounded/forecast completion cost |
 | 4 | Recording | ✅ | Actual cost per request, attributed by endpoint and caller |
-| 5 | Budgets | ⬜ | Thresholds per period, soft vs hard limits |
+| 5 | Budgets | ✅ | Thresholds per period, soft vs hard limits |
 | 6 | Alerts | ⬜ | Idempotent notification when a threshold is crossed |
 | 7 | Reporting | ⬜ | Spend by endpoint, model, caller, over time |

@@ -1,12 +1,22 @@
+from datetime import datetime
+from decimal import Decimal
 from typing import Protocol
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from src.models.budgets import Scope, ScopeType
 from src.models.pricing import Cost, TokenUsage
 from src.models.recording import RecordedUsage
 from src.models.tables import UsageRecord
+
+#: Maps a scope dimension onto the column that carries it.
+SCOPE_COLUMNS = {
+    ScopeType.CALLER: UsageRecord.caller,
+    ScopeType.ENDPOINT: UsageRecord.endpoint,
+    ScopeType.MODEL: UsageRecord.model,
+}
 
 
 class UsageRepository(Protocol):
@@ -16,6 +26,10 @@ class UsageRepository(Protocol):
         ...
 
     async def get(self, request_id: str) -> RecordedUsage | None: ...
+
+    async def spend(self, scope: Scope, start: datetime, end: datetime) -> Decimal:
+        """Total cost in [start, end) for one scope."""
+        ...
 
 
 def _to_row(usage: RecordedUsage) -> dict:
@@ -110,6 +124,19 @@ class PostgresUsageRepository:
         async with self._session_factory() as session:
             return await self._select(session, request_id)
 
+    async def spend(self, scope: Scope, start: datetime, end: datetime) -> Decimal:
+        async with self._session_factory() as session:
+            # coalesce, because SUM over no rows is NULL and a budget check
+            # against None would crash on a scope that has not spent yet.
+            statement = select(
+                func.coalesce(func.sum(UsageRecord.total_cost), 0)
+            ).where(UsageRecord.occurred_at >= start, UsageRecord.occurred_at < end)
+
+            if scope.type is not ScopeType.GLOBAL and scope.value is not None:
+                statement = statement.where(SCOPE_COLUMNS[scope.type] == scope.value)
+
+            return Decimal(await session.scalar(statement) or 0)
+
     @staticmethod
     async def _select(session: AsyncSession, request_id: str) -> RecordedUsage | None:
         row = (
@@ -137,3 +164,25 @@ class InMemoryUsageRepository:
 
     async def get(self, request_id: str) -> RecordedUsage | None:
         return self.records.get(request_id)
+
+    async def spend(self, scope: Scope, start: datetime, end: datetime) -> Decimal:
+        matching = [
+            record
+            for record in self.records.values()
+            if start <= record.occurred_at < end and _in_scope(record, scope)
+        ]
+
+        return sum((r.cost.total for r in matching), Decimal(0))
+
+
+def _in_scope(record: RecordedUsage, scope: Scope) -> bool:
+    if scope.type is ScopeType.GLOBAL or scope.value is None:
+        return True
+
+    actual = {
+        ScopeType.CALLER: record.caller,
+        ScopeType.ENDPOINT: record.endpoint,
+        ScopeType.MODEL: record.model,
+    }[scope.type]
+
+    return actual == scope.value

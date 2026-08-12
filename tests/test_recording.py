@@ -8,6 +8,7 @@ from src.configuration import Settings
 from src.factory import create_app
 from src.models.pricing import TokenUsage
 from src.models.recording import UsageEvent
+from src.repositories.budgets import InMemoryBudgetRepository
 from src.repositories.prices import InMemoryPriceRepository
 from src.repositories.usage import InMemoryUsageRepository
 from src.services.pricing import UnknownModelPrice
@@ -140,8 +141,11 @@ class TestIdempotency:
 class TestRecordingEndpoint:
     @pytest.fixture
     def client(self, settings: Settings, usage: InMemoryUsageRepository) -> TestClient:
+        # Every database-backed repository must be injected: the factory builds
+        # an engine as soon as one of them is missing.
         return TestClient(
-            create_app(settings, usage=usage), raise_server_exceptions=False
+            create_app(settings, usage=usage, budgets=InMemoryBudgetRepository()),
+            raise_server_exceptions=False,
         )
 
     def body(self, request_id: str = "req_1", **overrides) -> dict:

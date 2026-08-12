@@ -9,6 +9,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -77,4 +78,48 @@ class UsageRecord(BaseModel):
         Index("ix_usage_record_endpoint_occurred_at", "endpoint", "occurred_at"),
         # Feeds the phase 3 forecaster: completion length by model over time.
         Index("ix_usage_record_model_occurred_at", "model", "occurred_at"),
+    )
+
+
+class Budget(BaseModel):
+    """A spending limit for one scope over one period. Table name: budget."""
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255))
+
+    # Stored as values rather than database enums: adding a period or scope
+    # later then needs no ALTER TYPE, which is a migration that locks the table.
+    scope_type: Mapped[str] = mapped_column(String(16))
+    # NULL means the budget applies to each value of that dimension
+    # individually -- one $100 limit per caller, not $100 shared between them.
+    scope_value: Mapped[str | None] = mapped_column(String(255), default=None)
+    period: Mapped[str] = mapped_column(String(16))
+    enforcement: Mapped[str] = mapped_column(String(8))
+
+    limit_amount: Mapped[Decimal] = mapped_column(MONEY)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    warn_at_ratio: Mapped[Decimal] = mapped_column(
+        Numeric(4, 3), default=Decimal("0.8")
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        # One budget per scope and period, so a request cannot be judged twice
+        # by two limits that disagree about the same thing.
+        #
+        # NULLS NOT DISTINCT because scope_value is NULL for the common case --
+        # "one limit per caller" -- and Postgres treats NULLs as distinct by
+        # default, which would let two such budgets coexist and quietly judge
+        # every request twice. Needs Postgres 15+.
+        UniqueConstraint(
+            "scope_type",
+            "scope_value",
+            "period",
+            name="uq_budget_scope_period",
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_budget_scope_type_scope_value", "scope_type", "scope_value"),
     )

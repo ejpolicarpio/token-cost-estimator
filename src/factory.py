@@ -8,11 +8,16 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.configuration import Settings
 from src.databases.session import create_database_engine, create_session_factory
+from src.endpoints.budgets import router as budgets_router
 from src.endpoints.counting import router as counting_router
 from src.endpoints.estimation import router as estimation_router
 from src.endpoints.health import router as health_router
 from src.endpoints.pricing import router as pricing_router
 from src.endpoints.recording import router as recording_router
+from src.repositories.budgets import (
+    BudgetRepository,
+    PostgresBudgetRepository,
+)
 from src.repositories.prices import InMemoryPriceRepository, PriceRepository
 from src.repositories.usage import PostgresUsageRepository, UsageRepository
 from src.services.clock import Clock, SystemClock
@@ -37,6 +42,7 @@ class Application(FastAPI):
     clock: Clock
     forecaster: CompletionForecaster
     usage: UsageRepository
+    budgets: BudgetRepository
     engine: AsyncEngine | None
 
 
@@ -47,6 +53,7 @@ def create_app(
     clock: Clock | None = None,
     forecaster: CompletionForecaster | None = None,
     usage: UsageRepository | None = None,
+    budgets: BudgetRepository | None = None,
 ) -> Application:
     _settings = settings or Settings()
 
@@ -72,11 +79,14 @@ def create_app(
     # is what lets the fast suite run without a database.
     _app.engine = None
 
-    if usage is not None:
+    if usage is not None and budgets is not None:
         _app.usage = usage
+        _app.budgets = budgets
     else:
         _app.engine = create_database_engine(_settings)
-        _app.usage = PostgresUsageRepository(create_session_factory(_app.engine))
+        sessions = create_session_factory(_app.engine)
+        _app.usage = usage or PostgresUsageRepository(sessions)
+        _app.budgets = budgets or PostgresBudgetRepository(sessions)
 
     _app.add_middleware(
         CORSMiddleware,
@@ -127,5 +137,6 @@ def create_app(
     _app.include_router(pricing_router)
     _app.include_router(estimation_router)
     _app.include_router(recording_router)
+    _app.include_router(budgets_router)
 
     return _app
