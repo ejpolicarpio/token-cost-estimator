@@ -1,27 +1,12 @@
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Any
 
-from pydantic import BaseModel, BeforeValidator, Field, computed_field, model_validator
+from pydantic import BaseModel, Field, computed_field, model_validator
+
+from src.models.money import ExactMoney, Money
 
 #: Published prices are quoted per million tokens.
 TOKENS_PER_UNIT = Decimal(1_000_000)
-
-
-def _exact(value: Any) -> Any:
-    # A JSON float has already lost precision by the time it reaches us:
-    # Decimal(0.1) is 0.1000000000000000055511151231257827. Prices are stored
-    # as strings so this never happens, and this refuses the mistake loudly
-    # rather than absorbing it.
-    if isinstance(value, float):
-        raise ValueError(
-            f"price {value!r} arrived as a float; store money as a string in JSON"
-        )
-
-    return value
-
-
-ExactDecimal = Annotated[Decimal, BeforeValidator(_exact)]
 
 
 class ModelPrice(BaseModel):
@@ -31,11 +16,11 @@ class ModelPrice(BaseModel):
     provider: str
     currency: str
     effective_from: date
-    input: ExactDecimal = Field(ge=0)
-    output: ExactDecimal = Field(ge=0)
+    input: ExactMoney = Field(ge=0)
+    output: ExactMoney = Field(ge=0)
     # None means the provider offers no cached rate at all, which is not the
     # same as a cached rate of zero.
-    cached_input: ExactDecimal | None = Field(default=None, ge=0)
+    cached_input: ExactMoney | None = Field(default=None, ge=0)
     source: str = ""
 
 
@@ -71,13 +56,13 @@ class Cost(BaseModel):
     # Decimal has no natural JSON example, so without these the generated docs
     # show randomly generated 100-digit numbers.
     currency: str = Field(examples=["USD"])
-    input_cost: Decimal = Field(examples=["0.125"])
-    cached_input_cost: Decimal = Field(examples=["0.00"])
-    output_cost: Decimal = Field(examples=["0.50"])
+    input_cost: Money = Field(examples=["0.125"])
+    cached_input_cost: Money = Field(examples=["0"])
+    output_cost: Money = Field(examples=["0.50"])
 
     @computed_field
     @property
-    def total(self) -> Decimal:
+    def total(self) -> Money:
         return self.input_cost + self.cached_input_cost + self.output_cost
 
 
@@ -106,9 +91,9 @@ class PriceEntry(BaseModel):
 
     model: str
     effective_from: date
-    input: ExactDecimal = Field(ge=0)
-    output: ExactDecimal = Field(ge=0)
-    cached_input: ExactDecimal | None = Field(default=None, ge=0)
+    input: ExactMoney = Field(ge=0)
+    output: ExactMoney = Field(ge=0)
+    cached_input: ExactMoney | None = Field(default=None, ge=0)
 
 
 class PriceSheet(BaseModel):

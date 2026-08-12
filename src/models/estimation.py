@@ -1,10 +1,10 @@
 from datetime import date
-from decimal import Decimal
 from enum import StrEnum
 
 from pydantic import BaseModel, Field, computed_field
 
 from src.models.counting import Message, TokenCount
+from src.models.money import Money
 
 
 class ForecastBasis(StrEnum):
@@ -29,7 +29,7 @@ class PromptEstimate(BaseModel):
     """The knowable half. Exact count, exact price, exact cost."""
 
     tokens: TokenCount
-    cost: Decimal
+    cost: Money
 
 
 class CompletionEstimate(BaseModel):
@@ -43,9 +43,9 @@ class CompletionEstimate(BaseModel):
     """
 
     max_tokens: int | None = None
-    max_cost: Decimal | None = None
+    max_cost: Money | None = None
     expected_tokens: int | None = None
-    expected_cost: Decimal | None = None
+    expected_cost: Money | None = None
     basis: ForecastBasis = ForecastBasis.NONE
     detail: str = ""
 
@@ -67,7 +67,7 @@ class Estimate(BaseModel):
 
     @computed_field
     @property
-    def max_total(self) -> Decimal | None:
+    def max_total(self) -> Money | None:
         """Most this request can cost. None when the caller set no ceiling."""
         if self.completion.max_cost is None:
             return None
@@ -76,7 +76,7 @@ class Estimate(BaseModel):
 
     @computed_field
     @property
-    def expected_total(self) -> Decimal | None:
+    def expected_total(self) -> Money | None:
         if self.completion.expected_cost is None:
             return None
 
@@ -84,7 +84,7 @@ class Estimate(BaseModel):
 
     @computed_field
     @property
-    def floor_total(self) -> Decimal:
+    def floor_total(self) -> Money:
         """What the request costs even if the model returns nothing.
 
         Always known, always charged. For short prompts this is mostly chat

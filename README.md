@@ -172,6 +172,13 @@ Prices are stored in JSON as **strings**, because `json.load` parses `2.50` into
 and `Decimal(0.1)` is `0.1000000000000000055511151231257827`. A float reaching a price
 field raises rather than being silently absorbed.
 
+Money is also serialised plainly on the way out. `numeric(20,12)` returns zero as
+`Decimal('0E-12')` — exactly zero, and unreadable as `"0E-12"` in a response. Calling
+`normalize()` fixes that but introduces the opposite problem, turning `100` into `1E+2`,
+so the `Money` type does `format(value.normalize(), "f")` to cover both ends. It applies
+only to JSON: in Python the value stays a `Decimal`, so arithmetic is untouched.
+`total_display` is exempt — its trailing zeros are the point.
+
 ## What phase 3 found
 
 The project's premise is that completion length is unknowable in advance. Phase 3

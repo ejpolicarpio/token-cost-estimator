@@ -80,7 +80,9 @@ class TestPriceEndpoint:
 
         assert response.status_code == 200
         body = response.json()
-        assert body["cost"]["total"] == "12.50"
+        # Raw cost is normalised ("12.5"); total_display is quantized, so its
+        # trailing zero is deliberate.
+        assert Decimal(body["cost"]["total"]) == Decimal("12.50")
         assert body["total_display"] == "12.50"
         assert body["as_of"] == "2026-08-11"
 

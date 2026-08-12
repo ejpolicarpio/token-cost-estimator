@@ -1,8 +1,8 @@
 from datetime import date, datetime
-from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
+from src.models.money import Money
 from src.models.pricing import Cost, ModelPrice, TokenUsage
 
 
@@ -35,9 +35,9 @@ class RecordedUsage(BaseModel):
     status_code: int
     usage: TokenUsage
     currency: str
-    input_rate: Decimal
-    cached_input_rate: Decimal | None
-    output_rate: Decimal
+    input_rate: Money
+    cached_input_rate: Money | None
+    output_rate: Money
     price_effective_from: date
     cost: Cost
 

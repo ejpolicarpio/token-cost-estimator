@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, computed_field
 
 from src.models.counting import Message
 from src.models.estimation import Estimate
+from src.models.money import Money
 
 
 class Period(StrEnum):
@@ -49,11 +50,11 @@ class Budget(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     scope: Scope
     period: Period
-    limit_amount: Decimal = Field(gt=0)
+    limit_amount: Money = Field(gt=0)
     currency: str = Field(default="USD", min_length=3, max_length=3)
     enforcement: Enforcement = Enforcement.SOFT
     #: Fraction of the limit at which to start warning.
-    warn_at_ratio: Decimal = Field(default=Decimal("0.8"), gt=0, le=1)
+    warn_at_ratio: Money = Field(default=Decimal("0.8"), gt=0, le=1)
 
 
 class Outcome(StrEnum):
@@ -71,20 +72,20 @@ class BudgetVerdict(BaseModel):
     budget: Budget
     window_start: datetime
     window_end: datetime
-    spent: Decimal
+    spent: Money
     #: What this request could add. None when the request is uncapped.
-    projected: Decimal | None
+    projected: Money | None
     outcome: Outcome
     reason: str
 
     @computed_field
     @property
-    def remaining(self) -> Decimal:
+    def remaining(self) -> Money:
         return self.budget.limit_amount - self.spent
 
     @computed_field
     @property
-    def used_ratio(self) -> Decimal:
+    def used_ratio(self) -> Money:
         return self.spent / self.budget.limit_amount
 
 

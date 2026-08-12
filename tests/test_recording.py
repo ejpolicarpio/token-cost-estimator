@@ -165,7 +165,7 @@ class TestRecordingEndpoint:
 
         assert response.status_code == 201
         assert response.json()["created"] is True
-        assert response.json()["recorded"]["cost"]["total"] == "12.50"
+        assert Decimal(response.json()["recorded"]["cost"]["total"]) == Decimal("12.50")
 
     def test_a_replay_returns_200_not_201(self, client):
         client.post("/usage", json=self.body("req_x"))
