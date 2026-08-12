@@ -5,7 +5,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.configuration import Settings
-from src.factory import create_app
 from src.models.budgets import (
     Budget,
     Enforcement,
@@ -25,6 +24,7 @@ from src.services.clock import FrozenClock
 from src.services.estimation import EstimationService
 from src.services.forecasting import NoForecaster
 from src.services.recording import RecordingService
+from tests.conftest import build_app
 
 NOW = datetime(2026, 8, 12, 15, 30, tzinfo=UTC)
 WINDOW = (datetime(2026, 8, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC))
@@ -280,12 +280,7 @@ class TestBudgetEndpoints:
     @pytest.fixture
     def client(self, settings: Settings) -> TestClient:
         return TestClient(
-            create_app(
-                settings,
-                usage=InMemoryUsageRepository(),
-                budgets=InMemoryBudgetRepository(),
-                clock=FrozenClock(NOW.date()),
-            ),
+            build_app(settings, clock=FrozenClock(NOW.date())),
             raise_server_exceptions=False,
         )
 

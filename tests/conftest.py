@@ -81,6 +81,27 @@ def settings() -> Settings:
     return Settings(ENVIRONMENT="local")
 
 
+def build_app(settings: Settings, **overrides):
+    """An app whose every database-backed repository is in memory.
+
+    The factory builds an engine as soon as one of them is missing, so a new
+    repository in a later phase would silently pull Postgres into the fast
+    suite. Adding it here once keeps that from happening per test module.
+    """
+    from src.factory import create_app
+    from src.repositories.alerts import InMemoryAlertRepository
+    from src.repositories.budgets import InMemoryBudgetRepository
+    from src.repositories.usage import InMemoryUsageRepository
+
+    defaults = {
+        "usage": InMemoryUsageRepository(),
+        "budgets": InMemoryBudgetRepository(),
+        "alerts": InMemoryAlertRepository(),
+    }
+
+    return create_app(settings, **(defaults | overrides))
+
+
 @pytest.fixture(scope="session")
 def registry(settings: Settings) -> CounterRegistry:
     """Real vocabularies read from local files. "No external dependencies"

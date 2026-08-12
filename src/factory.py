@@ -8,12 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.configuration import Settings
 from src.databases.session import create_database_engine, create_session_factory
+from src.endpoints.alerts import router as alerts_router
 from src.endpoints.budgets import router as budgets_router
 from src.endpoints.counting import router as counting_router
 from src.endpoints.estimation import router as estimation_router
 from src.endpoints.health import router as health_router
 from src.endpoints.pricing import router as pricing_router
 from src.endpoints.recording import router as recording_router
+from src.repositories.alerts import AlertRepository, PostgresAlertRepository
 from src.repositories.budgets import (
     BudgetRepository,
     PostgresBudgetRepository,
@@ -28,6 +30,7 @@ from src.services.counting import (
     build_registry,
 )
 from src.services.forecasting import CompletionForecaster, NoForecaster
+from src.services.notifications import LoggingNotifier, Notifier
 from src.services.pricing import (
     CachedRateUnavailable,
     PriceNotYetEffective,
@@ -43,6 +46,8 @@ class Application(FastAPI):
     forecaster: CompletionForecaster
     usage: UsageRepository
     budgets: BudgetRepository
+    alerts: AlertRepository
+    notifier: Notifier
     engine: AsyncEngine | None
 
 
@@ -54,6 +59,8 @@ def create_app(
     forecaster: CompletionForecaster | None = None,
     usage: UsageRepository | None = None,
     budgets: BudgetRepository | None = None,
+    alerts: AlertRepository | None = None,
+    notifier: Notifier | None = None,
 ) -> Application:
     _settings = settings or Settings()
 
@@ -79,14 +86,18 @@ def create_app(
     # is what lets the fast suite run without a database.
     _app.engine = None
 
-    if usage is not None and budgets is not None:
+    _app.notifier = notifier or LoggingNotifier()
+
+    if usage is not None and budgets is not None and alerts is not None:
         _app.usage = usage
         _app.budgets = budgets
+        _app.alerts = alerts
     else:
         _app.engine = create_database_engine(_settings)
         sessions = create_session_factory(_app.engine)
         _app.usage = usage or PostgresUsageRepository(sessions)
         _app.budgets = budgets or PostgresBudgetRepository(sessions)
+        _app.alerts = alerts or PostgresAlertRepository(sessions)
 
     _app.add_middleware(
         CORSMiddleware,
@@ -138,5 +149,6 @@ def create_app(
     _app.include_router(estimation_router)
     _app.include_router(recording_router)
     _app.include_router(budgets_router)
+    _app.include_router(alerts_router)
 
     return _app

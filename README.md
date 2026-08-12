@@ -14,7 +14,7 @@ Every design decision here follows from that asymmetry.
 
 ## Status
 
-**Phases 1–5 (counting, pricing, estimation, recording, budgets) are done.** Local counts match `llama3.2:3b`'s own
+**Phases 1–6 are done** (counting, pricing, estimation, recording, budgets, alerts). Local counts match `llama3.2:3b`'s own
 `prompt_eval_count` exactly — 13/13 cases, zero error, including multi-turn, system
 messages, CJK, emoji and code. Prices come from published sheets, versioned by
 `effective_from`, in `Decimal` throughout.
@@ -48,6 +48,9 @@ curl -X POST localhost:8080/budgets -H 'content-type: application/json' \
   -d '{"name":"acme monthly","scope":{"type":"caller","value":"acme-corp"},"period":"monthly","limit_amount":"100","enforcement":"hard"}'
 curl -X POST localhost:8080/budgets/check -H 'content-type: application/json' \
   -d '{"caller":"acme-corp","endpoint":"/v1/summarise","model":"gpt-4o","messages":[{"role":"user","content":"Hello"}],"max_tokens":512}'
+
+# alerts raise themselves when recording pushes spend past a threshold
+curl localhost:8080/alerts
 ```
 
 ```json
@@ -355,6 +358,62 @@ once, in the new day, rather than in both or neither. Anchored to UTC because a 
 that shifted with the caller's timezone would put the same spend in different months
 depending on who asked.
 
+## What phase 6 found
+
+### A condition that stays true is not an event
+
+Spend crossing 80% is a condition. It stays true for the rest of the period, so a naive
+`spend > threshold` check notifies on *every request from then on*. Recording the
+crossing is what turns the condition into an event that happens once.
+
+Six requests against a $1 monthly budget, warn at 80%:
+
+| Request | Cumulative | Alerts fired |
+| --- | --- | --- |
+| $0.50 | 50% | — |
+| $0.35 | 85% | **0.8** |
+| $0.05 | 90% | — |
+| $0.05 | 95% | — |
+| $0.20 | 115% | **1.0** |
+| $0.10 | 125% | — |
+
+Two alerts from six requests. The naive version fires five times.
+
+### The idempotency key includes the window
+
+```
+(scope_type, scope_value, period, window_start, threshold_ratio)
+```
+
+`window_start` is what makes this correct rather than merely quiet. Crossing 80% in
+August must fire once; crossing 80% again in September is a **genuinely new event**, not
+a duplicate. Without the window in the key, a budget would alert once and then never
+again — silently, and for the lifetime of the system.
+
+This is phase 4's idempotency idea in a different shape. There, "the same thing" was one
+request recorded twice, keyed on `request_id`. Here it is one threshold crossed twice
+inside one window. Same mechanism, different notion of sameness.
+
+`NULLS NOT DISTINCT` applies again, for the same reason as `budget`: `scope_value` is
+`NULL` for per-dimension budgets, and Postgres would otherwise treat every crossing as a
+fresh row and notify every time.
+
+### Insert first, notify only if the insert won
+
+```sql
+INSERT ... ON CONFLICT (...) DO NOTHING RETURNING id
+```
+
+Two requests crossing the same threshold at the same moment read the same spend, so both
+would decide to notify. Letting the unique index arbitrate means exactly one insert
+succeeds, and **the return value of the insert is what authorises the notification**.
+Checking first and inserting after would let both through.
+
+Delivery is best effort and happens after the record is written: a failed send is logged,
+not raised, so a broken notifier cannot fail the caller's request. The trade-off is
+explicit — a recorded-but-undelivered alert is never retried, because the row already
+says it was handled.
+
 ## Known limitations
 
 | Limitation | Why | Upgrade path |
@@ -368,6 +427,9 @@ depending on who asked.
 | `llama3.2:3b` is priced at $0.00 | It runs on hardware you already own, so the marginal per-token cost really is zero. It had no published hosted price at retrieval — Together and Groq have both dropped it from their serverless catalogs. | If you later run it hosted, add a sheet for that provider; `effective_from` handles the transition. |
 | No forecast until phase 4 | Completion length is not predictable from anything available before the request runs, and there is no recorded history yet. `expected_total` is `null`. | Phase 4 records actuals; a `HistoricalForecaster` can then fill the `CompletionForecaster` Protocol with real percentiles. |
 | An uncapped request has no ceiling | The provider's own default cap is not published per model. | Set `max_tokens`, or add a per-model default-output catalogue if one becomes available. |
+| Alerts log; they do not deliver | `LoggingNotifier` is the default. Slack, email and webhooks slot into the `Notifier` Protocol without touching the logic that decides *whether* to send. | Implement `Notifier`; the first project in this series already has signed-webhook delivery to borrow. |
+| An undelivered alert is never retried | The row is written before the send, so a failed delivery is logged and dropped — the record already says it was handled. | Split "recorded" from "delivered" with a `delivered_at` column and a retry sweep. |
+| Thresholds are the warn ratio and the limit | A budget cannot declare arbitrary thresholds like 25/50/75%. | `thresholds_for()` derives them from the budget; a `thresholds` column would replace it without touching the alerting logic. |
 | Budgets advise, they do not block | `/budgets/check` answers before a call, but this service is not in the request path, so the caller decides what to do with a `deny`. | In-path enforcement needs middleware or a client wrapper — a change in what this service *is*, so it is deliberately its own decision. |
 | A check is a snapshot, not a reservation | Two concurrent requests can both be told `allow` and together breach the limit. | Reserve the ceiling on check and release it on record, which turns a read into a write and needs its own locking design. |
 | Recording is a separate call, not a proxy | This records usage reported to it; it does not sit in the request path and observe. A caller who never posts to `/usage` is invisible. | Phase 5 needs enforcement in-path anyway — a middleware or client wrapper that records automatically. |
@@ -405,5 +467,5 @@ otherwise need a Hugging Face account.
 | 3 | Estimation | ✅ | Exact prompt cost + bounded/forecast completion cost |
 | 4 | Recording | ✅ | Actual cost per request, attributed by endpoint and caller |
 | 5 | Budgets | ✅ | Thresholds per period, soft vs hard limits |
-| 6 | Alerts | ⬜ | Idempotent notification when a threshold is crossed |
+| 6 | Alerts | ✅ | Idempotent notification when a threshold is crossed |
 | 7 | Reporting | ⬜ | Spend by endpoint, model, caller, over time |

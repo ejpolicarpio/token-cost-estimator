@@ -2,9 +2,11 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from src.repositories.alerts import AlertRepository
 from src.repositories.budgets import BudgetRepository
 from src.repositories.prices import PriceRepository
 from src.repositories.usage import UsageRepository
+from src.services.alerts import AlertService
 from src.services.budgets import BudgetService
 from src.services.clock import Clock
 from src.services.counting import CounterRegistry
@@ -49,6 +51,19 @@ def get_budget_service(request: Request) -> BudgetService:
     )
 
 
+def get_alert_repository(request: Request) -> AlertRepository:
+    return request.app.alerts
+
+
+def get_alert_service(request: Request) -> AlertService:
+    return AlertService(
+        budgets=request.app.budgets,
+        usage=request.app.usage,
+        alerts=request.app.alerts,
+        notifier=request.app.notifier,
+    )
+
+
 def get_recording_service(request: Request) -> RecordingService:
     return RecordingService(prices=request.app.prices, usage=request.app.usage)
 
@@ -73,3 +88,5 @@ UsageRepositoryDep = Annotated[UsageRepository, Depends(get_usage_repository)]
 RecordingServiceDep = Annotated[RecordingService, Depends(get_recording_service)]
 BudgetRepositoryDep = Annotated[BudgetRepository, Depends(get_budget_repository)]
 BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]
+AlertRepositoryDep = Annotated[AlertRepository, Depends(get_alert_repository)]
+AlertServiceDep = Annotated[AlertService, Depends(get_alert_service)]

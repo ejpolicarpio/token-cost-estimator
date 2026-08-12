@@ -5,14 +5,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.configuration import Settings
-from src.factory import create_app
 from src.models.pricing import TokenUsage
 from src.models.recording import UsageEvent
-from src.repositories.budgets import InMemoryBudgetRepository
 from src.repositories.prices import InMemoryPriceRepository
 from src.repositories.usage import InMemoryUsageRepository
 from src.services.pricing import UnknownModelPrice
 from src.services.recording import RecordingService
+from tests.conftest import build_app
 
 WHEN = datetime(2026, 8, 11, 12, 0, tzinfo=UTC)
 
@@ -141,11 +140,8 @@ class TestIdempotency:
 class TestRecordingEndpoint:
     @pytest.fixture
     def client(self, settings: Settings, usage: InMemoryUsageRepository) -> TestClient:
-        # Every database-backed repository must be injected: the factory builds
-        # an engine as soon as one of them is missing.
         return TestClient(
-            create_app(settings, usage=usage, budgets=InMemoryBudgetRepository()),
-            raise_server_exceptions=False,
+            build_app(settings, usage=usage), raise_server_exceptions=False
         )
 
     def body(self, request_id: str = "req_1", **overrides) -> dict:

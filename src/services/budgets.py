@@ -176,13 +176,13 @@ class BudgetService:
         at: datetime,
     ) -> BudgetVerdict:
         window = window_for(budget.period, at)
-        scope = _resolved_scope(budget.scope, caller, endpoint, model)
+        scope = resolved_scope(budget.scope, caller, endpoint, model)
         spent = await self._usage.spend(scope, *window)
 
         return judge(budget, spent, estimate.max_total, window)
 
 
-def _resolved_scope(scope: Scope, caller: str, endpoint: str, model: str) -> Scope:
+def resolved_scope(scope: Scope, caller: str, endpoint: str, model: str) -> Scope:
     """A budget's scope names a dimension; this fills in the request's value.
 
     A budget scoped to `caller` with no value applies to every caller

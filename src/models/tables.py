@@ -123,3 +123,46 @@ class Budget(BaseModel):
         ),
         Index("ix_budget_scope_type_scope_value", "scope_type", "scope_value"),
     )
+
+
+class Alert(BaseModel):
+    """A threshold crossing that has already been notified. Table name: alert.
+
+    Rows here exist to answer one question: have we already told someone about
+    this? The unique constraint is the whole mechanism -- without it, a naive
+    "spend > threshold" check fires on every request after the crossing.
+    """
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+
+    scope_type: Mapped[str] = mapped_column(String(16))
+    scope_value: Mapped[str | None] = mapped_column(String(255), default=None)
+    period: Mapped[str] = mapped_column(String(16))
+    # The window this crossing belongs to. Crossing 80% again next month is a
+    # new event, not a duplicate, and this column is what distinguishes them.
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    threshold_ratio: Mapped[Decimal] = mapped_column(Numeric(4, 3))
+
+    budget_name: Mapped[str] = mapped_column(String(255))
+    limit_amount: Mapped[Decimal] = mapped_column(MONEY)
+    spent: Mapped[Decimal] = mapped_column(MONEY)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+
+    triggered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+    __table_args__ = (
+        # The idempotency key. NULLS NOT DISTINCT for the same reason as
+        # budget: scope_value is NULL for per-dimension budgets, and Postgres
+        # would otherwise treat every crossing as a fresh row.
+        UniqueConstraint(
+            "scope_type",
+            "scope_value",
+            "period",
+            "window_start",
+            "threshold_ratio",
+            name="uq_alert_scope_window_threshold",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )

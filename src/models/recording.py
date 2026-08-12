@@ -2,6 +2,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
+from src.models.alerts import Alert
 from src.models.money import Money
 from src.models.pricing import Cost, ModelPrice, TokenUsage
 
@@ -72,3 +73,5 @@ class RecordResponse(BaseModel):
     # False when this request_id was already stored, so a retry is visibly a
     # no-op rather than looking like a fresh write.
     created: bool
+    #: Thresholds crossed for the first time by this record. Empty on a replay.
+    alerts: list[Alert] = []
