@@ -13,6 +13,7 @@ from src.services.counting import CounterRegistry
 from src.services.estimation import EstimationService
 from src.services.forecasting import CompletionForecaster
 from src.services.recording import RecordingService
+from src.services.reporting import ReportingService
 
 
 def get_counter_registry(request: Request) -> CounterRegistry:
@@ -64,6 +65,10 @@ def get_alert_service(request: Request) -> AlertService:
     )
 
 
+def get_reporting_service(request: Request) -> ReportingService:
+    return ReportingService(usage=request.app.usage)
+
+
 def get_recording_service(request: Request) -> RecordingService:
     return RecordingService(prices=request.app.prices, usage=request.app.usage)
 
@@ -90,3 +95,4 @@ BudgetRepositoryDep = Annotated[BudgetRepository, Depends(get_budget_repository)
 BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]
 AlertRepositoryDep = Annotated[AlertRepository, Depends(get_alert_repository)]
 AlertServiceDep = Annotated[AlertService, Depends(get_alert_service)]
+ReportingServiceDep = Annotated[ReportingService, Depends(get_reporting_service)]

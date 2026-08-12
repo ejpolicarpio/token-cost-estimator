@@ -15,6 +15,7 @@ from src.endpoints.estimation import router as estimation_router
 from src.endpoints.health import router as health_router
 from src.endpoints.pricing import router as pricing_router
 from src.endpoints.recording import router as recording_router
+from src.endpoints.reporting import router as reporting_router
 from src.repositories.alerts import AlertRepository, PostgresAlertRepository
 from src.repositories.budgets import (
     BudgetRepository,
@@ -150,5 +151,6 @@ def create_app(
     _app.include_router(recording_router)
     _app.include_router(budgets_router)
     _app.include_router(alerts_router)
+    _app.include_router(reporting_router)
 
     return _app

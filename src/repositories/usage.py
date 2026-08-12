@@ -1,14 +1,21 @@
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, desc, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.models.budgets import Scope, ScopeType
 from src.models.pricing import Cost, TokenUsage
 from src.models.recording import RecordedUsage
+from src.models.reporting import (
+    Granularity,
+    GroupBy,
+    SpendFilter,
+    SpendRow,
+    TimeBucket,
+)
 from src.models.tables import UsageRecord
 
 #: Maps a scope dimension onto the column that carries it.
@@ -17,6 +24,31 @@ SCOPE_COLUMNS = {
     ScopeType.ENDPOINT: UsageRecord.endpoint,
     ScopeType.MODEL: UsageRecord.model,
 }
+
+GROUP_COLUMNS = {
+    GroupBy.CALLER: UsageRecord.caller,
+    GroupBy.ENDPOINT: UsageRecord.endpoint,
+    GroupBy.MODEL: UsageRecord.model,
+    GroupBy.PROVIDER: UsageRecord.provider,
+}
+
+FILTER_COLUMNS = {
+    "caller": UsageRecord.caller,
+    "endpoint": UsageRecord.endpoint,
+    "model": UsageRecord.model,
+    "provider": UsageRecord.provider,
+}
+
+
+def _apply(statement: Select, filters: SpendFilter) -> Select:
+    """Filters combine with AND; an unset one is not a filter on empty string."""
+    for name, column in FILTER_COLUMNS.items():
+        value = getattr(filters, name)
+
+        if value is not None:
+            statement = statement.where(column == value)
+
+    return statement
 
 
 class UsageRepository(Protocol):
@@ -30,6 +62,26 @@ class UsageRepository(Protocol):
     async def spend(self, scope: Scope, start: datetime, end: datetime) -> Decimal:
         """Total cost in [start, end) for one scope."""
         ...
+
+    async def spend_by(
+        self,
+        group_by: GroupBy,
+        start: datetime,
+        end: datetime,
+        filters: SpendFilter,
+        limit: int,
+    ) -> tuple[list[SpendRow], Decimal, int]:
+        """Rows ordered by cost, plus the window's true total and request
+        count -- which are not the sum of the rows when `limit` truncates."""
+        ...
+
+    async def spend_over_time(
+        self,
+        granularity: Granularity,
+        start: datetime,
+        end: datetime,
+        filters: SpendFilter,
+    ) -> list[TimeBucket]: ...
 
 
 def _to_row(usage: RecordedUsage) -> dict:
@@ -137,6 +189,118 @@ class PostgresUsageRepository:
 
             return Decimal(await session.scalar(statement) or 0)
 
+    async def spend_by(
+        self,
+        group_by: GroupBy,
+        start: datetime,
+        end: datetime,
+        filters: SpendFilter,
+        limit: int,
+    ) -> tuple[list[SpendRow], Decimal, int]:
+        column = GROUP_COLUMNS[group_by]
+
+        async with self._session_factory() as session:
+            base = _apply(
+                select(UsageRecord).where(
+                    UsageRecord.occurred_at >= start, UsageRecord.occurred_at < end
+                ),
+                filters,
+            ).subquery()
+
+            grouped = (
+                select(
+                    base.c[column.key].label("key"),
+                    func.count().label("requests"),
+                    func.coalesce(func.sum(base.c.prompt_tokens), 0).label("prompt"),
+                    func.coalesce(func.sum(base.c.cached_prompt_tokens), 0).label(
+                        "cached"
+                    ),
+                    func.coalesce(func.sum(base.c.completion_tokens), 0).label(
+                        "completion"
+                    ),
+                    func.coalesce(func.sum(base.c.total_cost), 0).label("cost"),
+                )
+                .group_by(base.c[column.key])
+                # Most expensive first: the point of the report is to find
+                # where the money goes. Key breaks ties so paging is stable.
+                .order_by(desc("cost"), base.c[column.key])
+                .limit(limit)
+            )
+
+            rows = [
+                SpendRow(
+                    key=row.key,
+                    requests=row.requests,
+                    prompt_tokens=row.prompt,
+                    cached_prompt_tokens=row.cached,
+                    completion_tokens=row.completion,
+                    total_cost=Decimal(row.cost),
+                )
+                for row in (await session.execute(grouped)).all()
+            ]
+
+            # Totals come from the whole window, not from `rows`: a truncated
+            # report must still tell the truth about the total.
+            totals = (
+                await session.execute(
+                    select(
+                        func.coalesce(func.sum(base.c.total_cost), 0),
+                        func.count(),
+                    )
+                )
+            ).one()
+
+            return rows, Decimal(totals[0]), int(totals[1])
+
+    async def spend_over_time(
+        self,
+        granularity: Granularity,
+        start: datetime,
+        end: datetime,
+        filters: SpendFilter,
+    ) -> list[TimeBucket]:
+        async with self._session_factory() as session:
+            # date_trunc in UTC, matching the budget period windows. Without
+            # the AT TIME ZONE the server's timezone would decide where a day
+            # begins, and reports would disagree with budgets.
+            bucket = func.date_trunc(
+                granularity.value, func.timezone("UTC", UsageRecord.occurred_at)
+            ).label("bucket")
+
+            statement = (
+                _apply(
+                    select(
+                        bucket,
+                        func.count().label("requests"),
+                        func.coalesce(func.sum(UsageRecord.prompt_tokens), 0).label(
+                            "prompt"
+                        ),
+                        func.coalesce(func.sum(UsageRecord.completion_tokens), 0).label(
+                            "completion"
+                        ),
+                        func.coalesce(func.sum(UsageRecord.total_cost), 0).label(
+                            "cost"
+                        ),
+                    ).where(
+                        UsageRecord.occurred_at >= start, UsageRecord.occurred_at < end
+                    ),
+                    filters,
+                )
+                .group_by(bucket)
+                .order_by(bucket)
+            )
+
+            return [
+                TimeBucket(
+                    period_start=row.bucket.replace(tzinfo=UTC),
+                    requests=row.requests,
+                    prompt_tokens=row.prompt,
+                    completion_tokens=row.completion,
+                    total_cost=Decimal(row.cost),
+                )
+                for row in (await session.execute(statement)).all()
+            ]
+
     @staticmethod
     async def _select(session: AsyncSession, request_id: str) -> RecordedUsage | None:
         row = (
@@ -173,6 +337,95 @@ class InMemoryUsageRepository:
         ]
 
         return sum((r.cost.total for r in matching), Decimal(0))
+
+    def _window(
+        self, start: datetime, end: datetime, filters: SpendFilter
+    ) -> list[RecordedUsage]:
+        return [
+            record
+            for record in self.records.values()
+            if start <= record.occurred_at < end and _matches(record, filters)
+        ]
+
+    async def spend_by(
+        self,
+        group_by: GroupBy,
+        start: datetime,
+        end: datetime,
+        filters: SpendFilter,
+        limit: int,
+    ) -> tuple[list[SpendRow], Decimal, int]:
+        matching = self._window(start, end, filters)
+        buckets: dict[str, list[RecordedUsage]] = {}
+
+        for record in matching:
+            buckets.setdefault(getattr(record, group_by.value), []).append(record)
+
+        rows = [
+            SpendRow(
+                key=key,
+                requests=len(group),
+                prompt_tokens=sum(r.usage.prompt_tokens for r in group),
+                cached_prompt_tokens=sum(r.usage.cached_prompt_tokens for r in group),
+                completion_tokens=sum(r.usage.completion_tokens for r in group),
+                total_cost=sum((r.cost.total for r in group), Decimal(0)),
+            )
+            for key, group in buckets.items()
+        ]
+        # Same ordering as the SQL: cost descending, key as the tie-break.
+        rows.sort(key=lambda row: (-row.total_cost, row.key))
+
+        total = sum((r.cost.total for r in matching), Decimal(0))
+
+        return rows[:limit], total, len(matching)
+
+    async def spend_over_time(
+        self,
+        granularity: Granularity,
+        start: datetime,
+        end: datetime,
+        filters: SpendFilter,
+    ) -> list[TimeBucket]:
+        buckets: dict[datetime, list[RecordedUsage]] = {}
+
+        for record in self._window(start, end, filters):
+            buckets.setdefault(_truncate(record.occurred_at, granularity), []).append(
+                record
+            )
+
+        return [
+            TimeBucket(
+                period_start=period,
+                requests=len(group),
+                prompt_tokens=sum(r.usage.prompt_tokens for r in group),
+                completion_tokens=sum(r.usage.completion_tokens for r in group),
+                total_cost=sum((r.cost.total for r in group), Decimal(0)),
+            )
+            for period, group in sorted(buckets.items())
+        ]
+
+
+def _truncate(moment: datetime, granularity: Granularity) -> datetime:
+    """Mirror Postgres date_trunc in UTC, so both repositories bucket alike."""
+    utc = moment.astimezone(UTC)
+    midnight = utc.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    if granularity is Granularity.DAY:
+        return midnight
+
+    if granularity is Granularity.WEEK:
+        # date_trunc('week') starts on Monday, and so does weekday() == 0.
+        return midnight - timedelta(days=utc.weekday())
+
+    return midnight.replace(day=1)
+
+
+def _matches(record: RecordedUsage, filters: SpendFilter) -> bool:
+    return all(
+        getattr(filters, name) is None
+        or getattr(record, name) == getattr(filters, name)
+        for name in FILTER_COLUMNS
+    )
 
 
 def _in_scope(record: RecordedUsage, scope: Scope) -> bool:

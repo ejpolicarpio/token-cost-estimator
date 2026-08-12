@@ -14,7 +14,7 @@ Every design decision here follows from that asymmetry.
 
 ## Status
 
-**Phases 1–6 are done** (counting, pricing, estimation, recording, budgets, alerts). Local counts match `llama3.2:3b`'s own
+**All seven phases are done** — counting, pricing, estimation, recording, budgets, alerts, reporting. Local counts match `llama3.2:3b`'s own
 `prompt_eval_count` exactly — 13/13 cases, zero error, including multi-turn, system
 messages, CJK, emoji and code. Prices come from published sheets, versioned by
 `effective_from`, in `Decimal` throughout.
@@ -51,6 +51,10 @@ curl -X POST localhost:8080/budgets/check -H 'content-type: application/json' \
 
 # alerts raise themselves when recording pushes spend past a threshold
 curl localhost:8080/alerts
+
+# where the money went
+curl "localhost:8080/reports/spend?start=2026-08-01T00:00:00Z&end=2026-09-01T00:00:00Z&group_by=model"
+curl "localhost:8080/reports/timeseries?start=2026-08-01T00:00:00Z&end=2026-09-01T00:00:00Z&granularity=day"
 ```
 
 ```json
@@ -414,6 +418,47 @@ not raised, so a broken notifier cannot fail the caller's request. The trade-off
 explicit — a recorded-but-undelivered alert is never retried, because the row already
 says it was handled.
 
+## What phase 7 found
+
+Reporting was the easiest phase, because the hard decisions were already made
+elsewhere. Three of them paid out here.
+
+**Costs are read, never recomputed.** They were priced once at record time against the
+price that applied then, so a report of last month cannot move when a new price sheet is
+published. Re-pricing on read would have undone phase 4 entirely.
+
+**Amounts stay exact.** Rounding each row before summing would reintroduce the phase 2
+error one layer up — a thousand requests at `$0.000065` is `$0.065`, and the same
+thousand rounded per row is `$0.00`. A test asserts exactly that.
+
+**Totals come from the window, not the visible rows.** `limit` truncates `rows`, and a
+truncated report that also truncated its total would be quietly wrong in the direction
+nobody checks.
+
+Real output over 126 seeded requests:
+
+```
+=== spend by model ===
+   gpt-4o             42 req   $0.906     $0.02157142/req
+   gpt-4o-mini        42 req   $0.06012   $0.00143142/req
+   llama3.2:3b        42 req   $0         $0/req
+```
+
+Identical traffic, **15x** the cost. That comparison is the reason the whole pipeline
+exists, and it needed every phase before it to be trustworthy.
+
+### Two implementations of the same aggregate
+
+This is the first phase where the same question is answered twice — once in SQL for
+production, once in Python for the fast suite. A bug in either is invisible from the
+other side, so an integration test runs identical data through both and demands
+identical results, across every `group_by` and every granularity.
+
+That forced the two to agree on details that are easy to get wrong separately:
+`date_trunc('week')` starts on Monday and so does `weekday() == 0`; ties break on the key
+so paging is stable; `date_trunc` runs in UTC so reports bucket the same way budget
+periods do.
+
 ## Known limitations
 
 | Limitation | Why | Upgrade path |
@@ -427,6 +472,7 @@ says it was handled.
 | `llama3.2:3b` is priced at $0.00 | It runs on hardware you already own, so the marginal per-token cost really is zero. It had no published hosted price at retrieval — Together and Groq have both dropped it from their serverless catalogs. | If you later run it hosted, add a sheet for that provider; `effective_from` handles the transition. |
 | No forecast until phase 4 | Completion length is not predictable from anything available before the request runs, and there is no recorded history yet. `expected_total` is `null`. | Phase 4 records actuals; a `HistoricalForecaster` can then fill the `CompletionForecaster` Protocol with real percentiles. |
 | An uncapped request has no ceiling | The provider's own default cap is not published per model. | Set `max_tokens`, or add a per-model default-output catalogue if one becomes available. |
+| Reports are computed live | Every request re-aggregates. Fine at this size; the composite indexes from phase 4 cover the grouping columns. | Materialised rollups per day and dimension, refreshed on write or on a schedule. |
 | Alerts log; they do not deliver | `LoggingNotifier` is the default. Slack, email and webhooks slot into the `Notifier` Protocol without touching the logic that decides *whether* to send. | Implement `Notifier`; the first project in this series already has signed-webhook delivery to borrow. |
 | An undelivered alert is never retried | The row is written before the send, so a failed delivery is logged and dropped — the record already says it was handled. | Split "recorded" from "delivered" with a `delivered_at` column and a retry sweep. |
 | Thresholds are the warn ratio and the limit | A budget cannot declare arbitrary thresholds like 25/50/75%. | `thresholds_for()` derives them from the budget; a `thresholds` column would replace it without touching the alerting logic. |
@@ -468,4 +514,4 @@ otherwise need a Hugging Face account.
 | 4 | Recording | ✅ | Actual cost per request, attributed by endpoint and caller |
 | 5 | Budgets | ✅ | Thresholds per period, soft vs hard limits |
 | 6 | Alerts | ✅ | Idempotent notification when a threshold is crossed |
-| 7 | Reporting | ⬜ | Spend by endpoint, model, caller, over time |
+| 7 | Reporting | ✅ | Spend by endpoint, model, caller, over time |
