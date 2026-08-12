@@ -1,0 +1,1250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Cost Estimator — visual guide</title>
+<meta name="description" content="A visual walkthrough of an LLM cost estimator: exact token counting, versioned price sheets, bounded estimates, attributed recording, budgets, idempotent alerts and reporting.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>&#x1F4B0;</text></svg>">
+<style>
+  :root {
+    color-scheme: light dark;
+
+    --bg:        #ffffff;
+    --bg-soft:   #f6f7f9;
+    --bg-inset:  #eceff3;
+    --line:      #d8dee6;
+    --line-soft: #e6eaf0;
+    --text:      #1c2128;
+    --text-dim:  #59636e;
+    --accent:    #2f6feb;
+    --accent-dim:#dbe7ff;
+    --good:      #1a7f4b;
+    --warn:      #9a6700;
+    --bad:       #b62324;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:        #0d1117;
+      --bg-soft:   #151b23;
+      --bg-inset:  #1c232c;
+      --line:      #2f3742;
+      --line-soft: #232a33;
+      --text:      #e4e8ee;
+      --text-dim:  #99a3b0;
+      --accent:    #6aa1ff;
+      --accent-dim:#1a2740;
+      --good:      #48c17c;
+      --warn:      #d7a63b;
+      --bad:       #f0666a;
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px 96px; }
+
+  /* ---------- header ---------- */
+
+  header {
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-soft);
+    padding: 56px 0 44px;
+    margin-bottom: 48px;
+  }
+  header .wrap { padding-bottom: 0; }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin: 0 0 14px;
+  }
+
+  h1 {
+    font-size: clamp(30px, 5vw, 44px);
+    line-height: 1.15;
+    letter-spacing: -.02em;
+    margin: 0 0 16px;
+  }
+
+  .lede {
+    font-size: 19px;
+    color: var(--text-dim);
+    max-width: 62ch;
+    margin: 0 0 28px;
+  }
+
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+  .badge {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--text-dim);
+  }
+  .badge.link { color: var(--accent); text-decoration: none; border-color: var(--accent); }
+  .badge.link:hover { background: var(--accent-dim); }
+
+  /* ---------- sections ---------- */
+
+  section { margin: 0 0 64px; scroll-margin-top: 24px; }
+
+  h2 {
+    font-size: 25px;
+    letter-spacing: -.01em;
+    margin: 0 0 6px;
+    padding-top: 8px;
+  }
+  h2 .num {
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--accent);
+    margin-right: 10px;
+    font-weight: 500;
+  }
+
+  h3 { font-size: 17px; margin: 32px 0 8px; }
+
+  p { margin: 0 0 16px; max-width: 74ch; }
+  .sub { color: var(--text-dim); margin-bottom: 24px; max-width: 74ch; }
+
+  a { color: var(--accent); }
+
+  code {
+    font-family: var(--mono);
+    font-size: .875em;
+    background: var(--bg-inset);
+    padding: 1.5px 5px;
+    border-radius: 4px;
+  }
+
+  /* ---------- diagram frame ---------- */
+
+  figure {
+    margin: 24px 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg-soft);
+    overflow: hidden;
+  }
+  .diagram { overflow-x: auto; padding: 24px 20px; }
+  pre.mermaid {
+    margin: 0;
+    text-align: center;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  pre.mermaid svg { max-width: 100%; height: auto; }
+  figcaption {
+    border-top: 1px solid var(--line-soft);
+    padding: 12px 20px;
+    font-size: 14px;
+    color: var(--text-dim);
+    background: var(--bg);
+  }
+
+  /* ---------- callout ---------- */
+
+  .why {
+    border-left: 3px solid var(--accent);
+    background: var(--bg-soft);
+    padding: 14px 18px;
+    border-radius: 0 8px 8px 0;
+    margin: 20px 0;
+  }
+  .why strong { color: var(--text); }
+  .why p { margin: 0; font-size: 15px; color: var(--text-dim); }
+  .why p + p { margin-top: 10px; }
+
+  /* ---------- tables ---------- */
+
+  .scroll { overflow-x: auto; margin: 20px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+  th, td {
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line-soft);
+    vertical-align: top;
+  }
+  th {
+    font-size: 12px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  td code { white-space: nowrap; }
+  .done { color: var(--good); }
+
+  ul { margin: 0 0 16px; padding-left: 22px; max-width: 74ch; }
+  li { margin-bottom: 8px; }
+
+  /* ---------- toc ---------- */
+
+  nav.toc {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 18px 22px;
+    margin-bottom: 56px;
+    background: var(--bg-soft);
+  }
+  nav.toc p {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin: 0 0 10px;
+  }
+  nav.toc ol {
+    margin: 0; padding: 0; list-style: none;
+    columns: 2; column-gap: 32px;
+  }
+  nav.toc li { margin-bottom: 5px; break-inside: avoid; font-size: 15px; }
+  nav.toc a { text-decoration: none; }
+  nav.toc a:hover { text-decoration: underline; }
+  nav.toc .i { font-family: var(--mono); color: var(--text-dim); font-size: 13px; margin-right: 8px; }
+
+  @media (max-width: 640px) {
+    nav.toc ol { columns: 1; }
+    .wrap { padding: 0 18px 64px; }
+  }
+
+  footer {
+    border-top: 1px solid var(--line);
+    color: var(--text-dim);
+    font-size: 14px;
+    padding-top: 24px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <p class="eyebrow">Learning project · 2 of a series</p>
+    <h1>Token Cost Estimator</h1>
+    <p class="lede">
+      Works out what an LLM request will cost <em>before</em> it runs, records what it
+      actually cost afterwards, and raises an alert when a budget threshold is crossed.
+      Cost has two halves and only one of them is knowable in advance — every decision
+      here follows from that asymmetry.
+    </p>
+    <div class="badges">
+      <a class="badge link" href="https://github.com/ejpolicarpio/token-cost-estimator">github.com/ejpolicarpio/token-cost-estimator</a>
+      <span class="badge">FastAPI</span>
+      <span class="badge">Python 3.14</span>
+      <span class="badge">PostgreSQL + SQLAlchemy 2.0</span>
+      <span class="badge">tiktoken · tokenizers</span>
+      <span class="badge">Decimal money</span>
+      <span class="badge">278 tests</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+<nav class="toc">
+  <p>Contents</p>
+  <ol>
+    <li><span class="i">01</span><a href="#picture">The whole thing in one picture</a></li>
+    <li><span class="i">02</span><a href="#lifecycle">Life of a request</a></li>
+    <li><span class="i">03</span><a href="#counting">Counting: what actually gets billed</a></li>
+    <li><span class="i">04</span><a href="#tokenizers">Choosing a tokenizer</a></li>
+    <li><span class="i">05</span><a href="#pricing">Pricing, and the versioning it needs</a></li>
+    <li><span class="i">06</span><a href="#money">Money that survives arithmetic</a></li>
+    <li><span class="i">07</span><a href="#estimation">Estimation: three numbers, not one</a></li>
+    <li><span class="i">08</span><a href="#recording">Recording, and counting things once</a></li>
+    <li><span class="i">09</span><a href="#budgets">Budgets and the fourth outcome</a></li>
+    <li><span class="i">10</span><a href="#alerts">Alerts: a condition is not an event</a></li>
+    <li><span class="i">11</span><a href="#data">The data model</a></li>
+    <li><span class="i">12</span><a href="#layers">How the code is arranged</a></li>
+    <li><span class="i">13</span><a href="#testing">How any of this is trusted</a></li>
+    <li><span class="i">14</span><a href="#roadmap">Roadmap and known limits</a></li>
+  </ol>
+</nav>
+
+<!-- ============================================================ -->
+<section id="picture">
+  <h2><span class="num">01</span>The whole thing in one picture</h2>
+  <p class="sub">
+    Two paths, meeting at a shared price sheet. One runs <em>before</em> a request and
+    can only bound the cost; the other runs <em>after</em> and knows it exactly.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TB
+    subgraph before["Before the call — bounded"]
+        direction TB
+        P["Prompt
+messages + model"]
+        P --> CNT["CounterRegistry
+tiktoken or tokenizers
+exact, local, free"]
+        CNT --> EST["estimate()
+floor · expected · ceiling"]
+        EST --> CHK{"BudgetService
+would this breach?"}
+        CHK -->|deny| STOP["caller decides
+not blocked here"]
+    end
+
+    LLM["The caller makes its own
+LLM call — not through here"]
+    CHK -->|allow| LLM
+
+    subgraph after["After the call — exact"]
+        direction TB
+        ACT["Provider usage
+prompt + completion tokens"]
+        ACT --> REC["RecordingService
+prices once, stores the rates"]
+        REC --> AL["AlertService
+first crossing only"]
+        REC --> RPT["ReportingService
+spend by caller · endpoint · model"]
+    end
+
+    LLM --> ACT
+
+    SHEET[/"data/prices/*.json
+versioned by effective_from"/]
+    DB[("PostgreSQL
+usage_record · budget · alert")]
+
+    SHEET -. priced at as_of .-> EST
+    SHEET -. priced at occurred_at .-> REC
+    CHK -. spend so far .-> DB
+    REC -. one row per request .-> DB
+    AL -. unique per window .-> DB
+    RPT -. GROUP BY .-> DB
+</pre>
+    </div>
+    <figcaption>Solid arrows are the request path; dotted arrows are data access.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Why bother estimating at all,</strong> when the provider tells you the real
+    usage in its response? Because there are no refunds on tokens. Recording is easy and
+    retrospective; the only moment you can decline a $40 request is before it runs.</p>
+    <p>That is also why the two halves are separate services rather than one. The
+    <code>before</code> path must work with no network and no history; the
+    <code>after</code> path has both.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="lifecycle">
+  <h2><span class="num">02</span>Life of a request</h2>
+  <p class="sub">
+    A caller that wants protection asks twice: once to find out what it might cost, and
+    once to say what it did cost. Nothing in between goes through this service.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant B as Budget service
+    participant E as Estimation service
+    participant N as Counter registry
+    participant P as Price repository
+    participant L as The actual LLM
+    participant R as Recording service
+    participant A as Alert service
+    participant D as PostgreSQL
+
+    C->>B: POST /budgets/check
+    B->>E: estimate(model, messages, max_tokens)
+    E->>N: count_messages(messages)
+    N-->>E: TokenCount content plus overhead
+    E->>P: price_for(model, as_of)
+    P-->>E: ModelPrice with input and output rates
+    E-->>B: floor, expected, ceiling
+    B->>D: spend in this period window
+    D-->>B: total so far
+    B-->>C: allow, warn, deny or indeterminate
+
+    C->>L: the caller makes its own call
+    L-->>C: answer plus real token usage
+
+    C->>R: POST /usage with request_id
+    R->>P: price_for(model, occurred_at)
+    R->>D: INSERT ON CONFLICT DO NOTHING
+    D-->>R: created true or false
+    R->>A: evaluate, only if created
+    A->>D: raise_once per crossed threshold
+    A-->>R: newly raised alerts
+    R-->>C: 201 with cost and alerts
+</pre>
+    </div>
+    <figcaption>Step 12 is deliberately outside this service — see the callout below.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Why is the LLM call not in the middle of this diagram?</strong> Because this
+    service is not a proxy. It never sees the provider, which means it observes and advises
+    but cannot block. A caller that ignores a <code>deny</code> is not stopped.</p>
+    <p>That is a real limitation, not an oversight, and it is the one substantial thing the
+    roadmap leaves open. Making it enforceable means putting it in the request path — a
+    different kind of system, and a decision worth making deliberately.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="counting">
+  <h2><span class="num">03</span>Counting: what actually gets billed</h2>
+  <p class="sub">
+    The model never sees your prompt. It sees your prompt rendered into a chat template,
+    and the provider bills the rendered result.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TB
+    U["Your text
+Hello
+= 1 token"]
+
+    U --> R["Llama3Counter.render()"]
+
+    R --> T["Rendered prompt
+begin_of_text (1)
+system header + knowledge cutoff (15)
+user header (4)
+Hello (1)
+eot_id (1)
+assistant header (4)"]
+
+    T --> TOK["tokenizers.encode()"]
+    TOK --> N["26 tokens billed
+1 content · 25 overhead"]
+
+    N --> OK{"matches Ollama
+prompt_eval_count?"}
+    OK -->|13 of 13 cases, zero error| GOOD["the count can be trusted"]
+</pre>
+    </div>
+    <figcaption>The 25 tokens of overhead exist before anyone has typed anything.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Counting the caller's text answers a question nobody asked.</strong> Two
+    parts of that envelope are easy to miss and both are billed: the system block is
+    emitted <em>even with no system message</em>, and the trailing assistant header — the
+    invitation for the model to reply — is part of the <em>prompt</em>, charged at the
+    input rate.</p>
+    <p>Overhead is a fixed tax per request, so it is invisible on a long prompt and
+    dominant on a short one. A naive counter under-bills a one-word prompt by 26x, and
+    short prompts are the high-volume case. It also grows per conversation turn, so it
+    cannot be modelled as a constant.</p>
+    <p><code>TokenCount</code> therefore reports <code>content_tokens</code> and
+    <code>overhead_tokens</code> separately. Providers bill <code>total</code>.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="tokenizers">
+  <h2><span class="num">04</span>Choosing a tokenizer</h2>
+  <p class="sub">
+    Which vocabulary counts a model's tokens is not cosmetic: the two OpenAI encodings
+    agree on English and differ by 2x elsewhere.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+    M["model name
+e.g. gpt-4o-2024-08-06"] --> N["strip and lowercase"]
+    N --> S["longest matching prefix wins"]
+
+    S -->|"gpt-4o · gpt-4.1 · gpt-5"| O2["OpenAICounter
+o200k_base"]
+    S -->|"gpt-4 · gpt-3.5"| C1["OpenAICounter
+cl100k_base"]
+    S -->|"llama3.1 · llama3.2"| LL["Llama3Counter
+tokenizer.json, 17 MB"]
+    S -->|no rule matches| ERR["UnsupportedModel
+422, never a default"]
+</pre>
+    </div>
+    <figcaption>Longest prefix, so <code>gpt-4o</code> is never swallowed by the <code>gpt-4</code> rule.</figcaption>
+  </figure>
+
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Text</th><th><code>o200k_base</code></th><th><code>cl100k_base</code></th></tr></thead>
+      <tbody>
+        <tr><td>The quick brown fox jumps over the lazy dog.</td><td>10</td><td>10</td></tr>
+        <tr><td>こんにちは世界</td><td>2</td><td><strong>4</strong></td></tr>
+        <tr><td>🙂🙂🙂</td><td>3</td><td><strong>6</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="why">
+    <p><strong>Why raise instead of falling back to a default tokenizer?</strong> Because a
+    plausible wrong count is worse than no count. It produces a cost estimate that looks
+    fine and is not, and you discover it much later when recorded actuals refuse to
+    reconcile.</p>
+    <p>The same reasoning keeps Anthropic out of the registry entirely: there is no public
+    local tokenizer for Claude, so <code>for_model()</code> raises rather than substituting
+    something near enough.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="pricing">
+  <h2><span class="num">05</span>Pricing, and the versioning it needs</h2>
+  <p class="sub">
+    Recomputing last month and getting a different number is unacceptable, so prices are
+    versioned and usage is priced at the rate that applied <em>then</em>.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+    Q["price_for(model, at)"] --> X{"exact model id
+in the sheet?"}
+    X -->|no| E1["UnknownModelPrice
+422 — never free"]
+    X -->|yes| W{"any entry with
+effective_from &lt;= at?"}
+    W -->|no| E2["PriceNotYetEffective
+422 — we never observed that date"]
+    W -->|yes| P["newest such entry
+input · cached_input · output"]
+</pre>
+    </div>
+    <figcaption>Two different failures, because they have two different fixes.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Prefix matching is right for tokenizers and wrong for prices.</strong>
+    <code>gpt-4o</code> is $2.50 per million input tokens and
+    <code>gpt-4o-2024-05-13</code> is $5.00 — the same vocabulary, double the price.
+    A prefix fallback here would silently halve the bill for a snapshot nobody recorded,
+    so price lookup is exact-match and an unknown id raises.</p>
+    <p>The same model name resolves differently depending on the question being asked.
+    That is worth being suspicious of whenever a resolution rule is reused across
+    domains.</p>
+  </div>
+
+  <h3>Three rates, and a null that is not a zero</h3>
+
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Model</th><th>Input</th><th>Cached</th><th>Output</th><th>Cache discount</th></tr></thead>
+      <tbody>
+        <tr><td><code>gpt-5</code></td><td>$1.25</td><td>$0.125</td><td>$10.00</td><td>90%</td></tr>
+        <tr><td><code>gpt-4o</code></td><td>$2.50</td><td>$1.25</td><td>$10.00</td><td>50%</td></tr>
+        <tr><td><code>gpt-4.1-nano</code></td><td>$0.10</td><td>$0.025</td><td>$0.40</td><td>75%</td></tr>
+        <tr><td><code>gpt-5-pro</code></td><td>$15.00</td><td><code>null</code></td><td>$120.00</td><td>none offered</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="why">
+    <p>The discount is not a fixed ratio, so it is <strong>stored, never derived</strong>.
+    An <code>input * 0.1</code> shortcut would be wrong for most models.</p>
+    <p><code>cached_input: null</code> means the provider offers no cached rate at all,
+    which is not the same as a rate of zero. Conflating them bills cached tokens as free.
+    Reporting cached tokens for such a model raises <code>CachedRateUnavailable</code>
+    rather than quietly charging nothing.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="money">
+  <h2><span class="num">06</span>Money that survives arithmetic</h2>
+  <p class="sub">
+    Costs here run far below a cent. When you round decides whether a month of traffic
+    reports as $65 or as nothing at all.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+    J["Price sheet JSON
+input is the string 2.50"] --> V{"is it a float?"}
+    V -->|yes| X["ValueError
+0.1 is already imprecise"]
+    V -->|no| D["Decimal('2.50')
+exact"]
+
+    D --> A["tokens x rate / 1_000_000
+division by a power of ten
+so the result is exact"]
+
+    A --> S[("numeric(20,12)
+stored at full precision")]
+
+    A --> O["Money serializer
+format(normalize(), 'f')
+0E-12 becomes 0"]
+    A --> R["to_display()
+ROUND_HALF_UP, cents
+the only rounding there is"]
+</pre>
+    </div>
+    <figcaption>Rounding happens once, at the edge, and never flows back into a calculation.</figcaption>
+  </figure>
+
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Question</th><th>Answer</th></tr></thead>
+      <tbody>
+        <tr><td>26 tokens of <code>gpt-4o</code></td><td><code>$0.000065</code></td></tr>
+        <tr><td>Rounded to the cent, per request</td><td><code>$0.00</code></td></tr>
+        <tr><td>1,000,000 requests — exact, then rounded</td><td><strong><code>$65.00</code></strong></td></tr>
+        <tr><td>1,000,000 requests — rounded, then summed</td><td><code>$0.00</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="why">
+    <p><strong>Two float traps, and neither announces itself.</strong>
+    <code>json.load</code> parses <code>2.50</code> into a float, and
+    <code>Decimal(0.1)</code> is <code>0.1000000000000000055511151231257827</code> — the
+    damage is done before <code>Decimal</code> ever sees the value. So prices are stored as
+    JSON <em>strings</em>, and a float reaching a price field raises.</p>
+    <p>On the way out, <code>numeric(20,12)</code> returns zero as
+    <code>Decimal('0E-12')</code>, which is exactly zero and renders as gibberish.
+    <code>normalize()</code> fixes that and breaks the other end, turning
+    <code>100</code> into <code>1E+2</code> — so the <code>Money</code> type does
+    <code>format(value.normalize(), 'f')</code>, which covers both.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="estimation">
+  <h2><span class="num">07</span>Estimation: three numbers, not one</h2>
+  <p class="sub">
+    The premise of the whole project, measured rather than assumed: completion length is
+    not predictable from anything available before the request runs.
+  </p>
+
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Prompt (seed fixed)</th><th>Prompt tokens</th><th>Completion</th><th>Ratio</th></tr></thead>
+      <tbody>
+        <tr><td><code>Name three colours.</code></td><td>29</td><td>7</td><td>0.24</td></tr>
+        <tr><td><code>Write a haiku about the sea.</code></td><td>33</td><td>18</td><td>0.55</td></tr>
+        <tr><td><code>List the steps to make tea.</code></td><td>32</td><td>390</td><td>12.19</td></tr>
+        <tr><td><code>Explain what a hash map is.</code></td><td>33</td><td>452</td><td><strong>13.70</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    Two prompts of <strong>exactly 33 tokens</strong> produced 18 tokens and 452. The same
+    prompt run five times produced 432, 454, 502, 319 and 512. A ratio heuristic would have
+    been wrong by up to 57x — and would have looked plausible every single time.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TB
+    E["estimate(count, price, as_of, max_tokens, forecast)"]
+
+    E --> F["floor_total
+prompt tokens x input rate
+EXACT — charged even if the
+model returns nothing"]
+
+    E --> X{"forecast available?"}
+    X -->|"NoForecaster: no history"| XN["expected_total = null
+not zero — zero would claim
+the model returns nothing"]
+    X -->|caller hint or history| XV["expected_total
+basis recorded alongside"]
+
+    E --> M{"max_tokens set?"}
+    M -->|no| MN["max_total = null
+the provider's own default cap
+is unknown to us"]
+    M -->|yes| MV["max_total
+GUARANTEED ceiling"]
+</pre>
+    </div>
+    <figcaption>Both <code>null</code>s are deliberate: they are the honest answer, not a missing feature.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Why not collapse this into one estimated cost?</strong> Because a single
+    number would have to silently pick one of three very different claims — a guarantee,
+    a guess, and a bound. Reporting all three forces the caller to confront which one they
+    are relying on.</p>
+    <p>For <code>Explain what a hash map is.</code> on <code>gpt-4o</code> capped at 512,
+    the floor is <code>$0.000035</code> and the ceiling is <code>$0.005155</code>. The
+    ceiling is <strong>147x the floor</strong>. That gap <em>is</em> the honest answer.</p>
+    <p><code>NoForecaster</code> returns nothing until there is real history to learn from,
+    and an integration test asserts the variance above still exists — so if llama ever
+    became deterministic, the decision gets revisited rather than quietly outliving its
+    reason.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="recording">
+  <h2><span class="num">08</span>Recording, and counting things once</h2>
+  <p class="sub">
+    Recording is the one place double-counting is silent. Nothing looks wrong — the
+    number just grows.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant R as Recording service
+    participant P as Price repository
+    participant D as PostgreSQL
+
+    C->>R: POST /usage request_id req_1
+    R->>P: price_for(model, occurred_at)
+    Note over R,P: priced at when it happened, not now
+    P-->>R: rates in effect on that date
+    R->>R: cost_of(usage, price)
+    R->>D: INSERT ON CONFLICT (request_id) DO NOTHING RETURNING
+    D-->>R: row inserted
+    R-->>C: 201 created true
+
+    C->>R: retry after a timeout, same request_id
+    R->>D: INSERT ON CONFLICT (request_id) DO NOTHING RETURNING
+    D-->>R: nothing returned, conflict
+    R->>D: SELECT the existing row
+    D-->>R: the original, not the resubmission
+    R-->>C: 200 created false
+</pre>
+    </div>
+    <figcaption>The replay gets 200 rather than 201, so a client can tell nothing was created.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Why not check first, then insert?</strong> Two concurrent retries would both
+    see nothing, both insert, and the loser would get a 500 from the unique index. With
+    <code>ON CONFLICT</code> the loser reads back what the winner wrote. The database
+    arbitrates instead of the application guessing.</p>
+    <p><strong>The stored row wins.</strong> A retry carrying different numbers does not
+    rewrite history.</p>
+  </div>
+
+  <h3>The cost is stored, not recomputed</h3>
+
+  <div class="why">
+    <p>Deriving cost on read would mean a price change silently rewrote every historical
+    report. So <code>cost_of()</code> runs once, at record time — and the
+    <strong>rates that produced it</strong> are written onto the row beside it.</p>
+    <p>That is what makes a row auditable on its own: you can verify
+    <code>1200 × 2.50 ÷ 1M</code> without the price sheet, and an edited sheet becomes
+    detectable rather than invisible. It is the same reason an invoice line shows the unit
+    price instead of referring you to a catalogue.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="budgets">
+  <h2><span class="num">09</span>Budgets and the fourth outcome</h2>
+  <p class="sub">
+    A budget check needs a number for what a request <em>will</em> cost. Which of the
+    three you pick decides whether the limit means anything.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+stateDiagram-v2
+    direction LR
+    [*] --> Judging
+
+    Judging --> ALLOW: spent + ceiling under the warn threshold
+    Judging --> WARN: at or above warn, or a soft limit exceeded
+    Judging --> DENY: hard limit, ceiling would breach it
+    Judging --> INDETERMINATE: hard limit, but no max_tokens so no ceiling
+
+    ALLOW --> [*]
+    WARN --> [*]
+    DENY --> [*]
+    INDETERMINATE --> [*]
+
+    note right of INDETERMINATE
+        allowed = false
+        a hard limit cannot be
+        guaranteed without a cap
+    end note
+</pre>
+    </div>
+    <figcaption>Several budgets can cover one request; the most restrictive verdict wins.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Hard limits check the ceiling, not the floor or the forecast.</strong>
+    A floor under-protects — it approves requests that then blow the budget. A forecast is
+    a guess, and there isn't one. Only <code>max_total</code> can actually guarantee
+    anything.</p>
+    <p>Which leads somewhere unexpected: <code>max_total</code> is <code>null</code> when
+    no <code>max_tokens</code> was set, so a hard limit on an uncapped request has nothing
+    to check against. Hence a fourth outcome rather than a guess.
+    <strong>You cannot enforce a hard spending limit on a request with no token cap</strong>
+    — a fact about LLM requests, not about this implementation, and one the system now
+    states out loud.</p>
+    <p>Budgets constrain rather than vote, so the worst verdict is the answer.
+    <code>INDETERMINATE</code> outranks <code>WARN</code> because "cannot tell" is more
+    serious than "near the limit", and loses to <code>DENY</code> because a definite breach
+    beats an unknown one.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="alerts">
+  <h2><span class="num">10</span>Alerts: a condition is not an event</h2>
+  <p class="sub">
+    Spend crossing 80% stays true for the rest of the period. A naive check therefore
+    fires on every request from then on.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TB
+    U["usage recorded
+spend changed"] --> B["for each budget covering
+this caller, endpoint, model"]
+    B --> W["window_for(period, at)
+half-open, UTC"]
+    W --> S["SUM(total_cost) in the window"]
+    S --> T{"spent &gt;= limit x threshold?"}
+    T -->|no| SKIP["nothing to say"]
+    T -->|yes| INS["INSERT alert
+ON CONFLICT DO NOTHING
+key: scope + period + window_start + threshold"]
+    INS --> Q{"did the insert win?"}
+    Q -->|no, already recorded| SILENT["stay silent
+the event already happened"]
+    Q -->|yes| SEND["Notifier.send()
+best effort, failure logged"]
+</pre>
+    </div>
+    <figcaption>The return value of the insert is what authorises the notification.</figcaption>
+  </figure>
+
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Request</th><th>Cumulative</th><th>Alerts fired</th></tr></thead>
+      <tbody>
+        <tr><td>$0.50</td><td>50%</td><td>—</td></tr>
+        <tr><td>$0.35</td><td>85%</td><td><strong>0.8</strong></td></tr>
+        <tr><td>$0.05</td><td>90%</td><td>—</td></tr>
+        <tr><td>$0.05</td><td>95%</td><td>—</td></tr>
+        <tr><td>$0.20</td><td>115%</td><td><strong>1.0</strong></td></tr>
+        <tr><td>$0.10</td><td>125%</td><td>—</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="why">
+    <p><strong>Six requests, two alerts.</strong> The naive version fires five times.</p>
+    <p><strong>Why <code>window_start</code> is in the key.</strong> Without it the system
+    still passes the obvious test — 80% fires once — and then never fires again, ever.
+    September's crossing looks identical to August's and is swallowed as a duplicate. The
+    window is what makes "the same event" bounded in time.</p>
+    <p>This is the recording idempotency in a different shape. There, sameness was one
+    request stored twice, keyed on <code>request_id</code>. Here it is one threshold
+    crossed twice inside one window. Getting deduplication right is mostly about being
+    precise on what "the same" means.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="data">
+  <h2><span class="num">11</span>The data model</h2>
+  <p class="sub">
+    Three tables. Every uniqueness rule here involves a nullable column, which in SQL is
+    a trap.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+erDiagram
+    USAGE_RECORD {
+        bigint id PK
+        string request_id UK "unique — stops double counting"
+        string endpoint "attribution, cannot be backfilled"
+        string caller "attribution, cannot be backfilled"
+        string model
+        string provider
+        timestamptz occurred_at "prices are looked up against this"
+        timestamptz recorded_at
+        int status_code "failures are recorded too"
+        int prompt_tokens
+        int cached_prompt_tokens
+        int completion_tokens
+        numeric input_rate "the rate actually applied"
+        numeric cached_input_rate "null means none offered"
+        numeric output_rate
+        date price_effective_from
+        numeric total_cost "computed once, never recomputed"
+    }
+
+    BUDGET {
+        bigint id PK
+        string name
+        string scope_type "global, caller, endpoint or model"
+        string scope_value "null means one limit per value"
+        string period "daily, weekly or monthly"
+        string enforcement "soft or hard"
+        numeric limit_amount
+        numeric warn_at_ratio
+    }
+
+    ALERT {
+        bigint id PK
+        string scope_type
+        string scope_value
+        string period
+        timestamptz window_start "makes next month a new event"
+        numeric threshold_ratio
+        string budget_name
+        numeric limit_amount
+        numeric spent
+        timestamptz triggered_at
+    }
+
+    BUDGET ||..o{ ALERT : "raises at most one per window and threshold"
+    USAGE_RECORD ||..o{ ALERT : "spend that crossed the line"
+</pre>
+    </div>
+    <figcaption>The relationships are logical, not foreign keys — a budget can be redefined without orphaning history.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>The trap: in SQL, <code>NULL</code> is not equal to <code>NULL</code>.</strong>
+    Both <code>budget</code> and <code>alert</code> key on a nullable
+    <code>scope_value</code>, because the common case is "one $100 limit <em>per</em>
+    caller" rather than one shared between them. A plain <code>UNIQUE</code> constraint
+    happily accepts two identical rows whose <code>scope_value</code> is
+    <code>NULL</code>.</p>
+    <p>The consequence differs by table and both are silent: duplicate budgets would judge
+    every request twice, and duplicate alerts would notify on every request forever. Both
+    constraints therefore use <code>UNIQUE NULLS NOT DISTINCT</code>, which needs
+    PostgreSQL 15+, and integration tests assert the second insert really is rejected.</p>
+    <p><code>numeric(20,12)</code> for money because 26 tokens of <code>gpt-4o</code> is
+    <code>$0.000065</code>, and a test asserts that value round-trips through Postgres
+    unchanged.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="layers">
+  <h2><span class="num">12</span>How the code is arranged</h2>
+  <p class="sub">
+    Data structures in <code>models/</code>, behaviour in <code>services/</code>, storage
+    behind Protocols in <code>repositories/</code>, and endpoints that do almost nothing.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TB
+    EP["endpoints/ — thin, ~3 lines each
+counting · pricing · estimation · recording
+budgets · alerts · reporting · health"]
+
+    DEP["dependencies/common.py
+one registry per app, not per request
+services assembled from what the app owns"]
+
+    SVC["services/ — behaviour
+counting/ (registry, llama, openai)
+pricing · estimation · forecasting
+budgets · alerts · recording · reporting
+clock · notifications"]
+
+    PURE["the pure core — no clock, no IO
+cost_of() · estimate() · judge()
+window_for() · thresholds_for()"]
+
+    REPO["repositories/ — Protocols
+prices · usage · budgets · alerts
+Postgres and InMemory side by side"]
+
+    MOD["models/ — data only
+counting · pricing · estimation
+recording · budgets · alerts · reporting
+money (Decimal rules) · tables (SQLAlchemy)"]
+
+    DB[("PostgreSQL")]
+
+    EP --> DEP --> SVC
+    SVC --> PURE
+    SVC --> REPO
+    REPO --> DB
+    SVC -. reads and returns .-> MOD
+    PURE -. reads and returns .-> MOD
+</pre>
+    </div>
+    <figcaption>Each layer only knows the one beneath it.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>The pure core is the point.</strong> <code>cost_of()</code>,
+    <code>estimate()</code>, <code>judge()</code> and <code>window_for()</code> take values
+    and return values — no database, no HTTP, no clock. Everything impure is resolved by
+    the service <em>before</em> calling them, which is why their tests need no fixtures and
+    why swapping storage does not touch them.</p>
+    <p>The clock is injected for the same reason. A pure function that read
+    <code>date.today()</code> would make any test asserting on a historical price start
+    failing when the calendar moved.</p>
+    <p>Every repository has an <code>InMemory</code> twin, so the fast suite runs with no
+    database at all — and a test asserts <code>app.engine is None</code> to keep that true.
+    That one assertion has caught the same regression twice, in phases it was not written
+    for.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="testing">
+  <h2><span class="num">13</span>How any of this is trusted</h2>
+  <p class="sub">
+    Two suites with different jobs: one proves the arithmetic is self-consistent, the
+    other proves it matches reality.
+  </p>
+
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TB
+    FAST["just test — 212 tests, ~1.4s
+no network, no database
+real tokenizer vocabularies from local files
+golden token counts frozen from live runs
+app.engine is None is asserted"]
+
+    SLOW["just test-integration — 66 tests
+live Ollama: counts vs prompt_eval_count
+live PostgreSQL: NUMERIC precision, unique constraints
+differential: SQL and in-memory must agree
+drift guard: are the frozen numbers still true?"]
+
+    REAL[("Ollama llama3.2:3b
+and PostgreSQL 17
+neither number is ours")]
+
+    DEV["every change"] -->|"run constantly"| FAST
+    DEV -->|"needs services up"| SLOW
+
+    FAST -. asserts numbers taken from .-> REAL
+    SLOW -. measures directly .-> REAL
+</pre>
+    </div>
+    <figcaption>The fast suite is only worth trusting because the slow one keeps checking it.</figcaption>
+  </figure>
+
+  <div class="why">
+    <p><strong>Frozen numbers rot silently.</strong> The fast suite asserts against token
+    counts measured from a live model, which makes it fast and offline — and would keep
+    passing forever if an Ollama upgrade changed the chat template.
+    <code>test_golden_numbers_have_not_drifted</code> re-measures them against the real
+    model, so the shortcut has a guard.</p>
+    <p><strong>Two implementations of one behaviour need a test comparing them to each
+    other.</strong> Reporting computes the same aggregate in SQL and in Python; a bug in
+    either is invisible from the other side. So identical data goes through both and the
+    results must match exactly — across every grouping and granularity.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="roadmap">
+  <h2><span class="num">14</span>Roadmap and known limits</h2>
+  <p class="sub">
+    Seven phases, each verified against something real before the next one started.
+  </p>
+
+  <div class="scroll">
+    <table>
+      <thead><tr><th>#</th><th>Phase</th><th>Status</th><th>What it adds</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Counting</td><td class="done">done</td><td>Tokenizer per model family, validated against real counts</td></tr>
+        <tr><td>2</td><td>Pricing</td><td class="done">done</td><td>Versioned price sheets, <code>Decimal</code> money, explicit rounding</td></tr>
+        <tr><td>3</td><td>Estimation</td><td class="done">done</td><td>Exact prompt cost plus bounded and forecast completion cost</td></tr>
+        <tr><td>4</td><td>Recording</td><td class="done">done</td><td>Actual cost per request, attributed by endpoint and caller</td></tr>
+        <tr><td>5</td><td>Budgets</td><td class="done">done</td><td>Thresholds per period, soft versus hard limits</td></tr>
+        <tr><td>6</td><td>Alerts</td><td class="done">done</td><td>Idempotent notification when a threshold is crossed</td></tr>
+        <tr><td>7</td><td>Reporting</td><td class="done">done</td><td>Spend by endpoint, model, caller, over time</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Deliberate limits, each with a clear upgrade</h3>
+
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Limit</th><th>Why</th><th>Upgrade path</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Budgets advise, they do not block</td>
+          <td>This service is not in the request path, so a <code>deny</code> is a recommendation the caller may ignore.</td>
+          <td>A client wrapper, or make it a proxy — a change in what the service is.</td>
+        </tr>
+        <tr>
+          <td>A check is a snapshot, not a reservation</td>
+          <td>Two concurrent requests can both be told <code>allow</code> and together breach the limit.</td>
+          <td>Reserve the ceiling on check and release it on record; needs its own locking design.</td>
+        </tr>
+        <tr>
+          <td><code>expected_total</code> is always <code>null</code></td>
+          <td>Completion length is not predictable from anything available before the call, and there was no history to learn from.</td>
+          <td>There is now. A <code>HistoricalForecaster</code> fills the existing <code>CompletionForecaster</code> Protocol.</td>
+        </tr>
+        <tr>
+          <td>OpenAI's envelope is unverified</td>
+          <td>The vocabulary is exact; the per-message overhead follows OpenAI's published rule and needs a paid call to confirm.</td>
+          <td>Add the same live-comparison test the Llama path already has.</td>
+        </tr>
+        <tr>
+          <td>Anthropic is unsupported</td>
+          <td>No public local tokenizer for Claude, and a near-enough one would produce authoritative-looking wrong numbers.</td>
+          <td>Their count-tokens endpoint, if the no-network rule is relaxed for it.</td>
+        </tr>
+        <tr>
+          <td>Price history starts when it was recorded</td>
+          <td>Only today's published prices are observable; what <code>gpt-4o</code> cost last March was never captured.</td>
+          <td>None — but every future change adds a row, so history accumulates from here.</td>
+        </tr>
+        <tr>
+          <td>An undelivered alert is never retried</td>
+          <td>The row is written before the send, so the record already claims it was handled.</td>
+          <td>Split recorded from delivered with a <code>delivered_at</code> column and a retry sweep.</td>
+        </tr>
+        <tr>
+          <td>Reports are computed live</td>
+          <td>Every request re-aggregates. Fine at this size; the composite indexes cover the grouping columns.</td>
+          <td>Materialised rollups per day and dimension.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<footer>
+  <p>
+    Full write-up, phase by phase, in the
+    <a href="https://github.com/ejpolicarpio/token-cost-estimator#readme">repository README</a>.
+    This page is generated from <code>docs/index.html</code>.
+  </p>
+</footer>
+
+</div>
+
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+
+  const blocks = [...document.querySelectorAll('pre.mermaid')];
+  // Keep the source: re-rendering on a theme change needs the original text back.
+  blocks.forEach(block => { block.dataset.source = block.textContent; });
+
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+  async function render() {
+    const dark = darkQuery.matches;
+
+    blocks.forEach(block => {
+      block.textContent = block.dataset.source;
+      block.removeAttribute('data-processed');
+    });
+
+    mermaid.initialize({
+      startOnLoad: false,
+      // 'base' rather than 'default'/'dark': it is the only theme that honours
+      // themeVariables, which is what keeps the diagrams in the page's palette
+      // instead of mermaid's stock lavender.
+      theme: 'base',
+      securityLevel: 'strict',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      themeVariables: {
+        darkMode: dark,
+        fontSize: '14px',
+
+        background:         dark ? '#151b23' : '#f6f7f9',
+        mainBkg:            dark ? '#1c232c' : '#ffffff',
+        primaryColor:       dark ? '#1c232c' : '#ffffff',
+        primaryTextColor:   dark ? '#e4e8ee' : '#1c2128',
+        primaryBorderColor: dark ? '#3d4754' : '#c3ccd8',
+
+        secondaryColor:     dark ? '#1a2740' : '#eaf0fb',
+        secondaryTextColor: dark ? '#e4e8ee' : '#1c2128',
+        secondaryBorderColor: dark ? '#33507f' : '#b9cbec',
+
+        tertiaryColor:      dark ? '#12181f' : '#f0f2f6',
+        tertiaryTextColor:  dark ? '#99a3b0' : '#59636e',
+        tertiaryBorderColor: dark ? '#2f3742' : '#dde2e9',
+
+        lineColor:          dark ? '#7d8896' : '#8b939f',
+        textColor:          dark ? '#e4e8ee' : '#1c2128',
+        // Without this, mermaid paints edge labels on a black box in dark mode.
+        edgeLabelBackground: dark ? '#1a2740' : '#eaf0fb',
+
+        // sequence diagrams
+        actorBkg:           dark ? '#1c232c' : '#ffffff',
+        actorBorder:        dark ? '#3d4754' : '#c3ccd8',
+        actorTextColor:     dark ? '#e4e8ee' : '#1c2128',
+        signalColor:        dark ? '#99a3b0' : '#59636e',
+        signalTextColor:    dark ? '#e4e8ee' : '#1c2128',
+        labelBoxBkgColor:   dark ? '#1a2740' : '#eaf0fb',
+        labelBoxBorderColor: dark ? '#33507f' : '#b9cbec',
+        labelTextColor:     dark ? '#e4e8ee' : '#1c2128',
+        noteBkgColor:       dark ? '#1a2740' : '#eaf0fb',
+        noteBorderColor:    dark ? '#33507f' : '#b9cbec',
+        noteTextColor:      dark ? '#e4e8ee' : '#1c2128',
+        // The autonumber badge is filled with lineColor, so the digit has to
+        // contrast against that rather than against the page.
+        sequenceNumberColor: dark ? '#151b23' : '#ffffff',
+      },
+      flowchart: { curve: 'basis', padding: 14, useMaxWidth: true },
+      sequence: { useMaxWidth: true, wrap: true, width: 160 },
+      er: { useMaxWidth: true },
+      state: { useMaxWidth: true },
+    });
+
+    await mermaid.run({ nodes: blocks });
+  }
+
+  render();
+  darkQuery.addEventListener('change', render);
+</script>
+
+</body>
+</html>

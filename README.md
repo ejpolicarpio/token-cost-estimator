@@ -12,6 +12,9 @@ The interesting part is that cost has two halves and only one is knowable in adv
 
 Every design decision here follows from that asymmetry.
 
+📊 **[Visual architecture guide](https://ejpolicarpio.github.io/token-cost-estimator/)** —
+the same material as diagrams, with the reasoning behind each decision.
+
 ## Status
 
 **All seven phases are done** — counting, pricing, estimation, recording, budgets, alerts, reporting. Local counts match `llama3.2:3b`'s own
