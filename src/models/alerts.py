@@ -4,7 +4,7 @@ from decimal import Decimal
 from pydantic import BaseModel, Field, computed_field
 
 from src.models.budgets import Period, Scope
-from src.models.money import Money
+from src.models.money import Money, plain
 
 
 class Alert(BaseModel):
@@ -38,10 +38,10 @@ class Alert(BaseModel):
         return self.threshold_ratio >= Decimal(1)
 
     def summary(self) -> str:
-        percent = (self.threshold_ratio * 100).normalize()
-
+        # plain(), not normalize(): normalize alone renders 80 as 8E+1, which
+        # is the whole reason src/models/money.py exists.
         return (
-            f"{self.budget_name}: {self.scope} has spent {self.spent} "
-            f"{self.currency}, crossing {percent}% of the "
-            f"{self.limit_amount} {self.currency} {self.period.value} limit"
+            f"{self.budget_name}: {self.scope} has spent {plain(self.spent)} "
+            f"{self.currency}, crossing {plain(self.threshold_ratio * 100)}% of the "
+            f"{plain(self.limit_amount)} {self.currency} {self.period.value} limit"
         )

@@ -230,6 +230,22 @@ class TestAlertService:
         assert alert.threshold_amount == Decimal("80.0")
         assert "acme monthly" in alert.summary()
 
+    async def test_the_summary_reads_as_money_not_notation(
+        self, prices, usage, alerts, notifier
+    ):
+        """normalize() alone renders 80% as 8E+1 and $100 as 1E+2 -- the same
+        trap src/models/money.py exists to avoid."""
+        await self.spend(prices, usage, "85")
+        service = self.service([budget()], usage, alerts, notifier)
+
+        summary = (await service.evaluate("acme-corp", "/v1/summarise", "gpt-4o", NOW))[
+            0
+        ].summary()
+
+        assert "E+" not in summary
+        assert "crossing 80% of the 100 USD monthly limit" in summary
+        assert "spent 85 USD" in summary
+
 
 class TestAlertsThroughTheApi:
     @pytest.fixture
